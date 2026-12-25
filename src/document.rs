@@ -152,14 +152,15 @@ impl Mark {
     /// Smallest uniform scale that still keeps this annotation visible.
     pub fn min_scale(&self) -> f32 {
         let bounds = self.bounds();
-        let mut floor = 1.0 / self.width.max(0.001);
-        if bounds.width() > 0.0 {
-            floor = floor.max(2.0 / bounds.width());
+        // A one-pixel stroke or a nearly horizontal line must not prevent
+        // shrinking the geometry. Clamp style sizes separately in scale().
+        match self.tool {
+            Tool::Number | Tool::Text => 1.0 / self.width,
+            Tool::Line | Tool::Arrow | Tool::Highlight | Tool::Pen => {
+                2.0 / bounds.size().max_elem()
+            }
+            _ => 1.0 / bounds.size().min_elem(),
         }
-        if bounds.height() > 0.0 {
-            floor = floor.max(2.0 / bounds.height());
-        }
-        floor
     }
 
     /// Map this annotation from one selection box into another.
@@ -192,15 +193,10 @@ impl Mark {
                 p.y = anchor.y;
             }
         }
-        if self.tool == Tool::Text {
-            let scale = if from.height() > 0.001 {
-                sy
-            } else if from.width() > 0.001 {
-                sx
-            } else {
-                1.0
-            };
-            self.width = (self.width * scale).clamp(1.0, 512.0);
+        if matches!(self.tool, Tool::Number | Tool::Text) {
+            // The editor keeps these selections proportional. Scale the
+            // radius/font along with the points so the opposite corner stays put.
+            self.width = (self.width * sy).clamp(1.0, 800.0);
         }
     }
 

@@ -30,6 +30,11 @@ for tool in "${tools[@]}"; do
     fi
 done
 
+if ! /usr/bin/grim -h 2>&1 | grep -q -- '-T <identifier>'; then
+    echo "Packaging requires grim 1.5 or newer for isolated window capture." >&2
+    exit 1
+fi
+
 libdir=
 for dir in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib; do
     if [[ -e $dir/libtesseract.so.5 ]]; then
@@ -131,6 +136,11 @@ if command -v dpkg-query >/dev/null 2>&1; then
             cp "$copyright" "$root/usr/share/licenses/$pkg/copyright"
         fi
     done < "$stage/packages"
+    # The Docker build compiles grim from source, outside dpkg.
+    if ! dpkg-query -S /usr/bin/grim >/dev/null 2>&1; then
+        printf 'grim 1.5.0+ds (source)\n' >> "$root/usr/share/packages.txt"
+        install -Dm644 /usr/share/doc/grim/copyright "$root/usr/share/licenses/grim/copyright"
+    fi
 elif command -v rpm >/dev/null 2>&1; then
     mapfile -t source_files < "$stage/sources"
     rpm -qf --qf '%{NAME}\n' "${source_files[@]}" | sort -u > "$stage/packages"

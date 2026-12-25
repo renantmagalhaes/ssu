@@ -29,8 +29,9 @@ fn resized_bounds(
     );
     let (width, height) = (from.width(), from.height());
     if keep_aspect && width > 0.001 && height > 0.001 {
-        let factor = (extent.x / width)
-            .max(extent.y / height)
+        // Project the pointer onto the diagonal. Dragging along just one
+        // axis can then shrink as well as enlarge a proportional selection.
+        let factor = (extent.dot(from.size()) / from.size().length_sq())
             .max(min_extent / width)
             .max(min_extent / height);
         extent = vec2(width * factor, height * factor);
@@ -61,6 +62,10 @@ impl Editor {
             from: bounds,
             to: bounds,
             corner,
+            press: map.inverse() * screen,
+            proportional: self.doc.scene.marks[self.selected.clone()]
+                .iter()
+                .any(|m| matches!(m.tool, Tool::Number | Tool::Text)),
         });
         self.refresh = true;
         true
@@ -109,7 +114,21 @@ impl Editor {
     fn drag(&mut self, point: Pos2, snap: bool) {
         if let Some(resize) = &mut self.resizing {
             let min_extent = (2.0 / self.scale.max(0.01)).max(1.0);
-            resize.to = resized_bounds(resize.from, resize.corner, point, snap, min_extent);
+            let delta = point - resize.press;
+            // Keep a click (including a little hand jitter) an exact no-op.
+            // The handle has a larger hit area than its visible dot.
+            resize.to = if delta.length() * self.scale < 3.0 {
+                resize.from
+            } else {
+                let corner = resize.corner.pos(resize.from);
+                resized_bounds(
+                    resize.from,
+                    resize.corner,
+                    corner + delta,
+                    snap || resize.proportional,
+                    min_extent,
+                )
+            };
             self.refresh = true;
             return;
         }
@@ -272,7 +291,7 @@ impl Editor {
         let fit = (area.shrink(24.).size() / size).min_elem().clamp(0.001, 2.);
         let pointer = ui.input(|i| i.pointer.latest_pos()).unwrap_or_default();
         let space = self.editing.is_none() && ui.input(|i| i.key_down(Key::Space));
-        if response.hovered() {
+        if response.hovered() && self.resizing.is_none() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             let factor = (scroll * 0.003).exp() * ui.input(|i| i.zoom_delta());
             if factor != 1. {
@@ -331,7 +350,8 @@ impl Editor {
                 })
             })
         };
-        let point = map.inverse() * rect.clamp(button_position(false).unwrap_or(pointer));
+        let drag_pos = button_position(false).unwrap_or(pointer);
+        let point = map.inverse() * rect.clamp(drag_pos);
         if self.dialog.is_none()
             && !self.gesture_active()
             && response.secondary_clicked()
@@ -359,17 +379,18 @@ impl Editor {
             {
                 if space || ui.input(|i| i.pointer.button_pressed(PointerButton::Middle)) {
                     self.panning = true;
-                } else if let Some(press) = button_position(true).filter(|p| rect.contains(*p)) {
-                    let at = map.inverse() * press;
-                    // A click away from a label finishes it without creating
-                    // another empty text field under the pointer.
-                    if !self.start_resize(map, press)
-                        && (!was_editing || self.mark_at(at, true).is_some())
-                    {
-                        self.start(ui.ctx(), at);
+                } else if let Some(press) = button_position(true)
+                    && !self.start_resize(map, press)
+                {
+                    if rect.contains(press) {
+                        let at = map.inverse() * press;
+                        // Clicking away commits the label without starting a new one.
+                        if !was_editing || self.mark_at(at, true).is_some() {
+                            self.start(ui.ctx(), at);
+                        }
+                    } else {
+                        self.cancel();
                     }
-                } else {
-                    self.cancel();
                 }
             }
             if self.panning {
@@ -380,7 +401,12 @@ impl Editor {
                 }
             } else if self.draft.is_some() || self.moving.is_some() || self.resizing.is_some() {
                 if ui.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.primary_released()) {
-                    self.drag(point, ui.input(|i| i.modifiers.shift));
+                    let at = if self.resizing.is_some() {
+                        map.inverse() * drag_pos
+                    } else {
+                        point
+                    };
+                    self.drag(at, ui.input(|i| i.modifiers.shift));
                 }
                 if !ui.input(|i| i.pointer.primary_down()) {
                     self.finish(ui.ctx(), response.double_clicked());
@@ -714,6 +740,88 @@ mod tests {
     }
 
     #[test]
+    fn clicking_near_a_handle_keeps_the_entire_redaction_and_history() {
+        let ctx = Context::default();
+        let image = RgbaImage::from_pixel(120, 100, image::Rgba([255; 4]));
+        let mut editor = Editor::new(image, Settings::default());
+        let mut mask = Mark::new(Tool::Redact, pos2(20., 20.), Color32::BLACK, 1., true);
+        mask.extend(pos2(100., 80.), false);
+        editor.doc.add([mask]);
+        editor.choose(Tool::Select);
+        editor.selected = 0..1;
+        let map = emath::RectTransform::identity(editor.doc.scene.crop);
+        let before = render::flatten(&editor.source, &editor.doc.scene);
+        let press = pos2(94., 74.);
+        for delta in [Vec2::ZERO, vec2(-1., -1.)] {
+            assert!(editor.start_resize(map, press));
+            editor.drag(press + delta, false);
+            editor.finish(&ctx, false);
+            assert!(before == render::flatten(&editor.source, &editor.doc.scene));
+        }
+        // Drag by the mouse displacement, without jumping to the press point.
+        assert!(editor.start_resize(map, press));
+        editor.drag(press + vec2(10., 4.), false);
+        editor.finish(&ctx, false);
+        assert_eq!(editor.doc.scene.marks[0].bounds().max, pos2(110., 84.));
+        editor.history(false);
+        assert!(before == render::flatten(&editor.source, &editor.doc.scene));
+        editor.history(false);
+        assert!(editor.doc.scene.marks.is_empty());
+    }
+
+    #[test]
+    fn resized_step_scales_the_circle_and_pointer_around_the_opposite_corner() {
+        let ctx = Context::default();
+        for tip in [pos2(60., 60.), pos2(110., 80.)] {
+            let mut editor = Editor::new(RgbaImage::new(300, 200), Settings::default());
+            editor.choose(Tool::Number);
+            editor.start(&ctx, pos2(60., 60.));
+            editor.drag(tip, false);
+            editor.finish(&ctx, false);
+            editor.choose(Tool::Select);
+            editor.selected = 0..1;
+            let map = emath::RectTransform::identity(editor.doc.scene.crop);
+            let before = editor.doc.scene.marks[0].bounds();
+            assert!(editor.start_resize(map, before.max));
+            editor.drag(before.max + before.size(), false);
+            editor.finish(&ctx, false);
+            let step = &editor.doc.scene.marks[0];
+            assert_eq!(step.bounds().min, before.min);
+            assert_eq!(step.bounds().size(), before.size() * 2.);
+            assert_eq!(step.width, 40.);
+            assert_eq!(step.points[1], before.min + (tip - before.min) * 2.);
+        }
+    }
+
+    #[test]
+    fn size_repeats_survive_the_real_toolbar_slider() {
+        let ctx = Context::default();
+        let mut editor = Editor::new(RgbaImage::new(300, 200), Settings::default());
+        editor.choose(Tool::Arrow);
+        editor.start(&ctx, pos2(20., 20.));
+        editor.drag(pos2(200., 20.), false);
+        for repeat in [false, true, true, true] {
+            let input = RawInput {
+                events: vec![Event::Key {
+                    key: Key::Minus,
+                    physical_key: None,
+                    pressed: true,
+                    repeat,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            let old = editor.stroke;
+            let _ = ctx.run_ui(input, |ui| {
+                editor.shortcuts(ui.ctx());
+                editor.dock(ui, Rect::from_min_size(Pos2::ZERO, vec2(1000., 700.)));
+            });
+            assert!(editor.stroke < old);
+            assert_eq!(editor.stroke, editor.draft.as_ref().unwrap().width);
+        }
+    }
+
+    #[test]
     fn corner_handles_resize_selection_with_one_undo() {
         let ctx = Context::default();
         let mut editor = Editor::new(RgbaImage::new(300, 200), Settings::default());
@@ -832,6 +940,10 @@ mod tests {
         let _ = ctx.run_ui(key(Key::Plus, true), |ui| editor.shortcuts(ui.ctx()));
         let after_repeat = editor.doc.scene.bounds(0..1).unwrap();
         assert!((after_repeat.width() - initial.width() * 1.21).abs() < 1e-3);
+        let _ = ctx.run_ui(key(Key::Minus, false), |ui| editor.shortcuts(ui.ctx()));
+        assert!((editor.doc.scene.marks[0].bounds().width() - after_plus.width()).abs() < 1e-3);
+        assert!((editor.doc.scene.marks[0].width - 4.4).abs() < 1e-4);
+        editor.history(false);
         editor.history(false);
         editor.history(false);
         let restored = editor.doc.scene.bounds(0..1).unwrap();

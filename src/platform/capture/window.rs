@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -162,7 +162,10 @@ pub(super) fn capture() -> Result<Direct> {
     ) else {
         return Ok(Direct::NoWindow);
     };
-    Ok(Direct::Captured(capture_client(client)?))
+    let Some(args) = window_args(client) else {
+        return Ok(Direct::Unavailable);
+    };
+    Ok(Direct::Captured(grim(&args)?))
 }
 
 fn active_tags(monitors: &[Monitor]) -> HashMap<String, HashSet<i64>> {
@@ -254,51 +257,11 @@ fn choose_client<'a>(
     best
 }
 
-fn geometry(client: &Client) -> Option<String> {
-    let (Some(x), Some(y), Some(width), Some(height)) =
-        (client.x, client.y, client.width, client.height)
-    else {
-        return None;
-    };
-    if !(x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite())
-        || width <= 0.
-        || height <= 0.
-    {
-        return None;
-    }
-    let x = x.round() as i64;
-    let y = y.round() as i64;
-    let width = width.round() as i64;
-    let height = height.round() as i64;
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    Some(format!("{x},{y} {width}x{height}"))
-}
-
-fn capture_client(client: &Client) -> Result<Vec<u8>> {
-    let mut errors = Vec::new();
-    if let Some(identifier) = client
-        .foreign_toplevel_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|identifier| !identifier.is_empty())
-    {
-        match grim(&["-T", identifier, "-l", "1", "-"]) {
-            Ok(data) => return Ok(data),
-            Err(error) => errors.push(format!("{error:#}")),
-        }
-    }
-    if let Some(geometry) = geometry(client) {
-        match grim(&["-g", &geometry, "-l", "1", "-"]) {
-            Ok(data) => return Ok(data),
-            Err(error) => errors.push(format!("{error:#}")),
-        }
-    }
-    if errors.is_empty() {
-        bail!("Window has no capture geometry");
-    }
-    bail!("Failed to capture window screenshot: {}", errors.join("; "))
+// A screen rectangle can include other windows. Never retry a failed
+// window capture with -g, even when the compositor reports valid bounds.
+fn window_args(client: &Client) -> Option<[&str; 5]> {
+    let id = client.foreign_toplevel_id.as_deref()?.trim();
+    (!id.is_empty()).then_some(["-T", id, "-l", "1", "-"])
 }
 
 fn grim(args: &[&str]) -> Result<Vec<u8>> {
@@ -482,16 +445,12 @@ mod tests {
     }
 
     #[test]
-    fn builds_grim_geometry_from_window_bounds() {
-        assert_eq!(
-            geometry(&client(1, 10.4, 20.6, 300.2, 199.8)).as_deref(),
-            Some("10,21 300x200")
-        );
-        assert_eq!(
-            geometry(&client(1, -10., 20., 300., 200.)).as_deref(),
-            Some("-10,20 300x200")
-        );
-        assert_eq!(geometry(&client(1, 0., 0., 0., 200.)), None);
-        assert_eq!(geometry(&client(1, 0., 0., f64::NAN, 200.)), None);
+    fn window_capture_requires_a_toplevel_id_even_with_valid_geometry() {
+        let mut window = client(1, 10., 20., 300., 200.);
+        assert_eq!(window_args(&window), None);
+        window.foreign_toplevel_id = Some("  ".into());
+        assert_eq!(window_args(&window), None);
+        window.foreign_toplevel_id = Some("abc".into());
+        assert_eq!(window_args(&window), Some(["-T", "abc", "-l", "1", "-"]));
     }
 }

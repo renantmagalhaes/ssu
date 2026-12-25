@@ -99,6 +99,8 @@ struct Resize {
     from: Rect,
     to: Rect,
     corner: Corner,
+    press: Pos2,
+    proportional: bool,
 }
 
 impl Resize {
@@ -248,11 +250,7 @@ impl Editor {
             let floor = self.doc.scene.marks[self.selected.clone()]
                 .iter()
                 .map(|mark| mark.min_scale())
-                .fold(1.0f32, f32::max)
-                .min(1.0);
-            if floor >= 1.0 {
-                return;
-            }
+                .fold(0.0f32, f32::max);
             factor = factor.max(floor);
             if factor >= 1.0 {
                 return;
@@ -269,7 +267,7 @@ impl Editor {
     fn adjust_tool_size(&mut self, increase: bool) -> bool {
         let factor = if increase { 1.1 } else { 1.0 / 1.1 };
         let (value, min, max) = match self.tool {
-            Tool::Text => (&mut self.text_size, 1.0, 160.0),
+            Tool::Text => (&mut self.text_size, 1.0, 800.0),
             Tool::Highlight | Tool::Number => (&mut self.marker_size, 1.0, 90.0),
             Tool::Blur | Tool::Pixelate => (&mut self.radius, 1.0, 50.0),
             Tool::Arrow | Tool::Line | Tool::Rectangle | Tool::Ellipse | Tool::Pen => {
@@ -363,10 +361,7 @@ impl Editor {
                 }
                 return;
             }
-            if m.command
-                && self.draft.is_some()
-                && matches!(key, Key::Plus | Key::Equals | Key::Minus)
-            {
+            if resizing_key && self.draft.is_some() {
                 if self.adjust_tool_size(key != Key::Minus) {
                     let width = self.width();
                     if let Some(draft) = &mut self.draft {

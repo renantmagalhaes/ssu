@@ -76,6 +76,8 @@ struct Protocols {
     screencopy: bool,
     image_copy: bool,
     output_source: bool,
+    toplevel_list: bool,
+    toplevel_source: bool,
     layer_shell: bool,
 }
 
@@ -93,6 +95,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Protocols {
                 "zwlr_screencopy_manager_v1" => state.screencopy = true,
                 "ext_image_copy_capture_manager_v1" => state.image_copy = true,
                 "ext_output_image_capture_source_manager_v1" => state.output_source = true,
+                "ext_foreign_toplevel_list_v1" => state.toplevel_list = true,
+                "ext_foreign_toplevel_image_capture_source_manager_v1" => {
+                    state.toplevel_source = true
+                }
                 "zwlr_layer_shell_v1" => state.layer_shell = true,
                 _ => {}
             }
@@ -101,13 +107,25 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Protocols {
 }
 
 impl Protocols {
-    fn can_capture(&self) -> bool {
-        self.screencopy || (self.image_copy && self.output_source)
+    fn supports(&self, mode: CaptureMode, modern_grim: bool) -> bool {
+        if mode == CaptureMode::Window {
+            return modern_grim && self.image_copy && self.toplevel_list && self.toplevel_source;
+        }
+        let output = self.screencopy || (modern_grim && self.image_copy && self.output_source);
+        output && (mode != CaptureMode::Region || self.layer_shell)
     }
+}
 
-    fn supports(&self, mode: CaptureMode) -> bool {
-        self.can_capture() && (mode != CaptureMode::Region || self.layer_shell)
-    }
+// grim 1.5 introduced both ext-image-copy and per-window capture (-T).
+// A system install may have an older grim than the AppImage.
+fn modern_grim() -> bool {
+    Command::new("grim").arg("-h").output().is_ok_and(|out| {
+        [&out.stdout, &out.stderr].iter().any(|bytes| {
+            String::from_utf8_lossy(bytes)
+                .split_whitespace()
+                .any(|word| word == "-T")
+        })
+    })
 }
 
 fn supports_direct(mode: CaptureMode) -> bool {
@@ -126,7 +144,10 @@ fn supports_direct(mode: CaptureMode) -> bool {
     let mut queue = connection.new_event_queue();
     let _registry = connection.display().get_registry(&queue.handle(), ());
     let mut protocols = Protocols::default();
-    queue.roundtrip(&mut protocols).is_ok() && protocols.supports(mode)
+    if queue.roundtrip(&mut protocols).is_err() || !protocols.supports(mode, true) {
+        return false;
+    }
+    protocols.supports(mode, false) || modern_grim()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -250,25 +271,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn direct_capture_needs_a_complete_protocol_and_a_region_picker() {
+    fn direct_capture_checks_both_helper_and_compositor() {
+        use CaptureMode::*;
         let mut protocols = Protocols::default();
-        assert!(!protocols.supports(CaptureMode::Region));
-        assert!(!protocols.supports(CaptureMode::Fullscreen));
-        assert!(!protocols.supports(CaptureMode::Window));
+        assert!(!protocols.supports(Fullscreen, true));
         protocols.image_copy = true;
-        assert!(!protocols.supports(CaptureMode::Fullscreen));
+        assert!(!protocols.supports(Fullscreen, true));
         protocols.output_source = true;
-        assert!(protocols.supports(CaptureMode::Fullscreen));
-        assert!(protocols.supports(CaptureMode::Window));
-        assert!(!protocols.supports(CaptureMode::Region));
+        assert!(protocols.supports(Fullscreen, true));
+        assert!(!protocols.supports(Fullscreen, false));
+        assert!(!protocols.supports(Region, true));
         protocols.layer_shell = true;
-        assert!(protocols.supports(CaptureMode::Region));
-        protocols.image_copy = false;
-        assert!(!protocols.supports(CaptureMode::Region));
-        assert!(!protocols.supports(CaptureMode::Window));
+        assert!(protocols.supports(Region, true));
+        assert!(!protocols.supports(Region, false));
         protocols.screencopy = true;
-        assert!(protocols.supports(CaptureMode::Region));
-        assert!(protocols.supports(CaptureMode::Window));
+        assert!(protocols.supports(Region, false));
+        assert!(!protocols.supports(Window, true));
+        protocols.toplevel_list = true;
+        assert!(!protocols.supports(Window, true));
+        protocols.toplevel_source = true;
+        assert!(protocols.supports(Window, true));
+        assert!(!protocols.supports(Window, false));
+        protocols.image_copy = false;
+        assert!(!protocols.supports(Window, true));
     }
 
     #[test]

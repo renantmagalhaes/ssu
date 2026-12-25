@@ -394,7 +394,14 @@ impl Editor {
         };
         ui.label(RichText::new(name).color(MUTED).size(14.));
         ui.spacing_mut().slider_width = 94.;
-        ui.add(Slider::new(value, 1.0..=max).integer().suffix(" px"));
+        // Keep fractional shortcut steps intact between frames. Rounding the
+        // bound value here would turn every 5 / 1.1 back into 5.
+        ui.add(
+            Slider::new(value, 1.0..=max)
+                .clamping(SliderClamping::Edits)
+                .max_decimals(1)
+                .suffix(" px"),
+        );
         if shapes {
             ui.checkbox(&mut self.filled, "Filled");
         }

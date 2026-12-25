@@ -9,5 +9,12 @@ export SSU_LIBRARY_DIR="$root/usr/lib"
 # Only an explicit language override opts into local Tesseract models.
 case ${SSU_OCR_LANGUAGES:-eng} in
     eng) export TESSDATA_PREFIX="$root/usr/share/tessdata" ;;
+    *)
+        # The bundled engine defaults to Debian's model directory. Some
+        # distributions install local models directly under /usr/share.
+        if [ -z "${TESSDATA_PREFIX:-}" ] && [ -d /usr/share/tessdata ]; then
+            export TESSDATA_PREFIX=/usr/share/tessdata
+        fi
+        ;;
 esac
 exec "$root/usr/bin/ssu" "$@"

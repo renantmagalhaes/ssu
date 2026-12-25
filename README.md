@@ -35,17 +35,14 @@ Click any screenshot to see it at full size.
 
 ## Get started
 
-Run the AppImage from the repository root after [building it](#local-appimage), or use the [binary built from source](#build-and-test).
+Download `SSU-x86_64.AppImage` and its checksum from the [latest release](https://github.com/renantmagalhaes/ssu/releases/latest). From the folder containing both files, verify the download and install it on your PATH.
 
 ```sh
-./target/release/SSU-x86_64.AppImage
+sha256sum --check SSU-x86_64.AppImage.sha256 && \
+  install -Dm755 SSU-x86_64.AppImage ~/.local/bin/ssu
 ```
 
-To make the `ssu` command available, install the AppImage in a directory on your PATH.
-
-```sh
-install -Dm755 target/release/SSU-x86_64.AppImage ~/.local/bin/ssu
-```
+You can also [build the AppImage](#portable-appimage) or [compile SSU from source](#build-and-test).
 
 ### Assign a shortcut
 
@@ -59,7 +56,7 @@ Your desktop launches SSU on demand. No SSU background service is required.
 
 SSU checks the capture protocols available in your session. Where supported, it uses `slurp` to select a region and `grim` to capture it. Otherwise it asks your desktop’s [XDG Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) for a screenshot.
 
-With `--window`, SSU captures the window under the pointer when compositor window information is available. On other desktops it asks the screenshot portal for the active window, or opens the portal’s window picker when that is the supported option. If the portal cannot capture windows, use region capture or your desktop’s own window-screenshot shortcut. SSU reports an error and a desktop notification when no window can be captured.
+With `--window`, SSU captures the window under the pointer when the compositor provides window IDs through `mmsg` and supports isolated window capture. Other desktops need a version 3 Screenshot portal with an active-window or window-picker target. If a window cannot be isolated, SSU stops without saving or copying a screen rectangle. Use regular region capture when you want everything visible in an area, including overlapping windows.
 
 The portal controls permission prompts and capture modes. You may need to choose the region or entire screen in its picker, even with `--fullscreen`. If it returns the whole screen, press **K** in the editor and drag to crop before exporting. Use the editor to review the capture before trying `--copy` or `--save`, which skip this step.
 
@@ -103,7 +100,7 @@ ssu --fullscreen --save     # Save directly and print the saved path
 | Scroll / Ctrl+0 | Zoom / fit |
 | Esc | Cancel the current operation, clear selection or discard and exit |
 
-In Select mode, drag any corner of the selection box to resize the selected annotations. Hold Shift while dragging to keep the aspect ratio. Ctrl++ and Ctrl+- scale selected annotations in place; with nothing selected they adjust the current tool size. The same keys resize the active annotation while you are still drawing it with the mouse held, and resize text while editing. Ctrl+D duplicates the selected annotations together. Delete removes them together. One undo reverses each group action. Click empty space or press Esc to clear the selection.
+In Select mode, drag any corner of the selection box to resize the selected annotations. Hold Shift while dragging to keep the aspect ratio. Selections containing text or numbered steps always resize proportionally. Ctrl++ and Ctrl+- scale selected annotations in place. With nothing selected they adjust the current tool size. The same keys resize the active annotation while you are still drawing it with the mouse held, and resize text while editing. Ctrl+D duplicates the selected annotations together. Delete removes them together. One undo reverses each group action. Click empty space or press Esc to clear the selection.
 
 While editing, drag the purple handle to move the text box. Use the palette and size slider to change the label. Click away or press Enter to finish. Esc cancels the current edit. Ctrl+C copies selected characters when text is highlighted. With no text selected, it copies the whole screenshot and closes SSU. You can also double-click text with the Select tool to edit it.
 
@@ -123,7 +120,7 @@ For other languages, install the desired Tesseract models locally and set `SSU_O
 
 ## Build and test
 
-Use Rust 1.95 or newer, Cargo, a C compiler, pkg-config, and the Wayland and xkbcommon development libraries. Install the portal backend recommended for your desktop. SSU uses `wl-copy` from wl-clipboard for copying and Tesseract 5 with English language data for local OCR. Pointer-based window capture uses an `mmsg` helper when your compositor provides one; otherwise `--window` falls back to the screenshot portal.
+Use Rust 1.95 or newer, Cargo, a C compiler, pkg-config, and the Wayland and xkbcommon development libraries. Install the portal backend recommended for your desktop. SSU uses `wl-copy` from wl-clipboard for copying and Tesseract 5 with English language data for local OCR. Direct window capture requires grim 1.5 or later, the compositor’s `mmsg` helper and the Wayland foreign toplevel capture protocols. Older grim versions can still capture regions and screens through wlr-screencopy.
 
 For example, on openSUSE Tumbleweed the following commands include the optional direct capture tools.
 
@@ -143,13 +140,13 @@ Ordinary `cargo test` skips the live OCR test. The editor loads libtesseract 5 o
 
 Run `packaging/build-appimage.sh` on any x86-64 Linux host with Docker and BuildKit. It builds the release image inside the Debian 12 container defined by `packaging/Dockerfile` and writes `target/release/SSU-x86_64.AppImage`. Build artifacts are ignored by Git.
 
-Debian 12 provides a glibc 2.36 baseline, so the same AppImage runs on Debian 12 and Debian 13, openSUSE Tumbleweed and other newer Wayland desktops. Release builds must not use the host toolchain: building on openSUSE Tumbleweed’s newer glibc produces binaries that require newer glibc symbols and fail on older distributions.
+Debian 12 provides a glibc 2.36 baseline, so the same AppImage runs on Debian 12 and Debian 13, openSUSE Tumbleweed and other newer Wayland desktops. The container builds grim 1.5 from checksum-verified source with newer Wayland protocol definitions while retaining the Debian 12 runtime baseline.
 
 `packaging/package-appimage.sh` runs inside the container. It compiles with Rust 1.95, remaps local source paths, checks the editor binary for the build user’s home directory, and bundles the editor, grim, slurp, wl-copy, cat, Tesseract 5, its English model and the non-glibc helper libraries from Debian 12. Bundled helpers and libraries use private `$ORIGIN` runpaths, and SSU loads the bundled OCR library explicitly instead of setting a global `LD_LIBRARY_PATH`, so host tools and the graphics stack keep using host libraries. It also records the Debian package inventory and available copyright notices under `usr/share/packages.txt` and `usr/share/licenses/`.
 
-The AppImage does not bundle glibc or graphics drivers. The host must provide glibc 2.36 or newer, a Wayland compositor, a working graphics stack and a desktop portal backend. For systems older than glibc 2.36, rebuild against an older baseline that also provides Tesseract 5.
+The AppImage does not bundle glibc or graphics drivers. The host must provide glibc 2.36 or newer, a Wayland compositor and client libraries, XKB keyboard data, a working graphics stack and a desktop portal backend. On minimal Debian systems, install `libwayland-client0`, `libwayland-cursor0`, `libxkbcommon0` and `xkb-data` alongside your graphics drivers. For systems older than glibc 2.36, rebuild against an older baseline that also provides Tesseract 5.
 
-The packaging script downloads the upstream AppImage type 2 runtime on first use and verifies a pinned SHA-256 digest. If the upstream rolling asset changes, verify the new digest independently before updating the script. Normal AppImage mounting uses FUSE; try `./target/release/SSU-x86_64.AppImage --appimage-extract-and-run` when FUSE is unavailable. For public distribution, validate on target distributions and review third-party licenses and source distribution obligations. The included package inventory and license files are a starting point.
+The packaging script downloads the upstream AppImage type 2 runtime on first use and verifies a pinned SHA-256 digest. If the upstream rolling asset changes, verify the new digest independently before updating the script. Normal AppImage mounting uses FUSE. Try `./target/release/SSU-x86_64.AppImage --appimage-extract-and-run` when FUSE is unavailable. For public distribution, validate on target distributions and review third-party licenses and source distribution obligations. The included package inventory and license files are a starting point.
 
 ## Code layout
 
