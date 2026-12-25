@@ -225,7 +225,9 @@ impl Editor {
         let name = TOOLS.iter().find(|t| t.0 == self.tool).unwrap().2;
         let label = p.text(at, Align2::LEFT_CENTER, name, FontId::proportional(14.), FG);
         let hint = match self.tool {
-            Select => "Ctrl+A to select all    ·    Drag to move    ·    Ctrl+D to duplicate",
+            Select => {
+                "Drag corners to resize    ·    Ctrl +/− size    ·    Ctrl+A select all    ·    Ctrl+D duplicate"
+            }
             Number => "Click for a circle    ·    Drag to point at a target",
             Text if self.editing.is_some() => {
                 "Enter to finish    ·    Shift+Enter for a new line    ·    Esc to cancel"

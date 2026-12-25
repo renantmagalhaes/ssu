@@ -44,6 +44,69 @@ struct Move {
     delta: Vec2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    fn pos(self, rect: Rect) -> Pos2 {
+        match self {
+            Self::TopLeft => rect.left_top(),
+            Self::TopRight => rect.right_top(),
+            Self::BottomLeft => rect.left_bottom(),
+            Self::BottomRight => rect.right_bottom(),
+        }
+    }
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::TopLeft => Self::BottomRight,
+            Self::TopRight => Self::BottomLeft,
+            Self::BottomLeft => Self::TopRight,
+            Self::BottomRight => Self::TopLeft,
+        }
+    }
+
+    fn sign(self) -> Vec2 {
+        match self {
+            Self::TopLeft => vec2(-1., -1.),
+            Self::TopRight => vec2(1., -1.),
+            Self::BottomLeft => vec2(-1., 1.),
+            Self::BottomRight => vec2(1., 1.),
+        }
+    }
+
+    fn cursor(self) -> CursorIcon {
+        match self {
+            Self::TopLeft | Self::BottomRight => CursorIcon::ResizeNwSe,
+            Self::TopRight | Self::BottomLeft => CursorIcon::ResizeNeSw,
+        }
+    }
+}
+
+struct Resize {
+    from: Rect,
+    to: Rect,
+    corner: Corner,
+}
+
+impl Resize {
+    fn anchor(&self) -> Pos2 {
+        self.corner.opposite().pos(self.from)
+    }
+}
+
 struct Editor {
     source: RgbaImage,
     doc: Document,
@@ -60,6 +123,7 @@ struct Editor {
     editing: Option<text::InlineText>,
     draft: Option<Mark>,
     moving: Option<Move>,
+    resizing: Option<Resize>,
     panning: bool,
     dialog: Option<Dialog>,
     zoom: f32,
@@ -87,6 +151,7 @@ impl Editor {
             editing: None,
             draft: None,
             moving: None,
+            resizing: None,
             panning: false,
             dialog: None,
             zoom: 1.,
@@ -116,6 +181,7 @@ impl Editor {
         self.selected = 0..0;
         self.draft = None;
         self.moving = None;
+        self.resizing = None;
         self.panning = false;
         self.refresh = true;
     }
@@ -165,7 +231,62 @@ impl Editor {
     }
 
     fn gesture_active(&self) -> bool {
-        self.draft.is_some() || self.moving.is_some() || self.panning
+        self.draft.is_some() || self.moving.is_some() || self.resizing.is_some() || self.panning
+    }
+
+    fn scale_selected(&mut self, increase: bool) {
+        const STEP: f32 = 1.1;
+        if self.selected.is_empty() {
+            self.adjust_tool_size(increase);
+            return;
+        }
+        let Some(bounds) = self.doc.scene.bounds(self.selected.clone()) else {
+            return;
+        };
+        let mut factor = if increase { STEP } else { 1.0 / STEP };
+        if factor < 1.0 {
+            let floor = self.doc.scene.marks[self.selected.clone()]
+                .iter()
+                .map(|mark| mark.min_scale())
+                .fold(1.0f32, f32::max)
+                .min(1.0);
+            if floor >= 1.0 {
+                return;
+            }
+            factor = factor.max(floor);
+            if factor >= 1.0 {
+                return;
+            }
+        }
+        self.doc.checkpoint();
+        self.doc
+            .scene
+            .scale(self.selected.clone(), bounds.center(), factor);
+        self.cached = None;
+        self.refresh = true;
+    }
+
+    fn adjust_tool_size(&mut self, increase: bool) -> bool {
+        let factor = if increase { 1.1 } else { 1.0 / 1.1 };
+        let (value, min, max) = match self.tool {
+            Tool::Text => (&mut self.text_size, 1.0, 160.0),
+            Tool::Highlight | Tool::Number => (&mut self.marker_size, 1.0, 90.0),
+            Tool::Blur | Tool::Pixelate => (&mut self.radius, 1.0, 50.0),
+            Tool::Arrow | Tool::Line | Tool::Rectangle | Tool::Ellipse | Tool::Pen => {
+                (&mut self.stroke, 1.0, 40.0)
+            }
+            _ => return false,
+        };
+        if !increase && *value <= min {
+            return false;
+        }
+        let next = (*value * factor).clamp(min, max);
+        if next != *value {
+            *value = next;
+            self.refresh = true;
+            return true;
+        }
+        false
     }
 
     fn output(&mut self, ctx: &Context, copy: bool, force_prompt: bool) {
@@ -224,17 +345,35 @@ impl Editor {
                 key,
                 modifiers: m,
                 pressed: true,
-                repeat: false,
+                repeat,
                 ..
             } = event
             else {
                 continue;
             };
+            let resizing_key = m.command && matches!(key, Key::Plus | Key::Equals | Key::Minus);
+            if repeat && !resizing_key {
+                continue;
+            }
             if key == Key::Escape {
                 if !self.selected.is_empty() || self.gesture_active() {
                     self.cancel();
                 } else {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                return;
+            }
+            if m.command
+                && self.draft.is_some()
+                && matches!(key, Key::Plus | Key::Equals | Key::Minus)
+            {
+                if self.adjust_tool_size(key != Key::Minus) {
+                    let width = self.width();
+                    if let Some(draft) = &mut self.draft {
+                        draft.width = width;
+                    }
+                    self.refresh = true;
+                    ctx.request_repaint();
                 }
                 return;
             }
@@ -254,6 +393,14 @@ impl Editor {
                     }
                     Key::D => self.edit_selected(true),
                     Key::Num0 => self.fit(),
+                    Key::Plus | Key::Equals => {
+                        self.scale_selected(true);
+                        return;
+                    }
+                    Key::Minus => {
+                        self.scale_selected(false);
+                        return;
+                    }
                     _ => {}
                 }
             } else if matches!(key, Key::Delete | Key::Backspace) {

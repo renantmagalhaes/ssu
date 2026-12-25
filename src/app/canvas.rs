@@ -1,11 +1,69 @@
 use super::*;
 
+const HANDLE_HIT: f32 = 10.0;
+
+fn hit_handle(bounds: Rect, pointer: Pos2) -> Option<Corner> {
+    Corner::ALL
+        .into_iter()
+        .filter_map(|corner| {
+            let distance = (corner.pos(bounds) - pointer).length();
+            (distance <= HANDLE_HIT).then_some((corner, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(corner, _)| corner)
+}
+
+fn resized_bounds(
+    from: Rect,
+    corner: Corner,
+    point: Pos2,
+    keep_aspect: bool,
+    min_extent: f32,
+) -> Rect {
+    let anchor = corner.opposite().pos(from);
+    let sign = corner.sign();
+    let delta = point - anchor;
+    let mut extent = vec2(
+        (delta.x * sign.x).max(min_extent),
+        (delta.y * sign.y).max(min_extent),
+    );
+    let (width, height) = (from.width(), from.height());
+    if keep_aspect && width > 0.001 && height > 0.001 {
+        let factor = (extent.x / width)
+            .max(extent.y / height)
+            .max(min_extent / width)
+            .max(min_extent / height);
+        extent = vec2(width * factor, height * factor);
+    }
+    let dragged = anchor + vec2(extent.x * sign.x, extent.y * sign.y);
+    Rect::from_two_pos(anchor, dragged)
+}
+
 impl Editor {
     fn mark_at(&self, at: Pos2, text_only: bool) -> Option<usize> {
         let editing = self.editing.as_ref().and_then(|edit| edit.index);
         self.doc.scene.marks.iter().enumerate().rposition(|(i, m)| {
             Some(i) != editing && (!text_only || m.tool == Tool::Text) && m.hit(at, 6. / self.scale)
         })
+    }
+
+    fn start_resize(&mut self, map: emath::RectTransform, screen: Pos2) -> bool {
+        if self.tool != Tool::Select || self.editing.is_some() {
+            return false;
+        }
+        let Some(bounds) = self.doc.scene.bounds(self.selected.clone()) else {
+            return false;
+        };
+        let Some(corner) = hit_handle(map.transform_rect(bounds), screen) else {
+            return false;
+        };
+        self.resizing = Some(Resize {
+            from: bounds,
+            to: bounds,
+            corner,
+        });
+        self.refresh = true;
+        true
     }
 
     fn start(&mut self, ctx: &Context, at: Pos2) {
@@ -49,6 +107,12 @@ impl Editor {
     }
 
     fn drag(&mut self, point: Pos2, snap: bool) {
+        if let Some(resize) = &mut self.resizing {
+            let min_extent = (2.0 / self.scale.max(0.01)).max(1.0);
+            resize.to = resized_bounds(resize.from, resize.corner, point, snap, min_extent);
+            self.refresh = true;
+            return;
+        }
         if let Some(moving) = &mut self.moving {
             let delta = point - moving.start;
             if delta.length() * self.scale < 3. && moving.delta == Vec2::ZERO {
@@ -69,6 +133,20 @@ impl Editor {
     }
 
     fn finish(&mut self, ctx: &Context, double_click: bool) {
+        if let Some(resize) = self.resizing.take() {
+            if resize.to != resize.from {
+                self.doc.checkpoint();
+                self.doc.scene.resize(
+                    self.selected.clone(),
+                    resize.from,
+                    resize.to,
+                    resize.anchor(),
+                );
+                self.cached = None;
+                self.refresh = true;
+            }
+            return;
+        }
         if let Some(moving) = self.moving.take() {
             let i = moving.hit;
             if moving.delta != Vec2::ZERO {
@@ -130,7 +208,19 @@ impl Editor {
             }
         });
         let mut preview;
-        let image = if let Some(moving) = &self.moving
+        let image = if let Some(resize) = &self.resizing
+            && resize.to != resize.from
+        {
+            let mut scene = scene.clone();
+            scene.resize(
+                self.selected.clone(),
+                resize.from,
+                resize.to,
+                resize.anchor(),
+            );
+            preview = render::flatten(&self.source, &scene);
+            &preview
+        } else if let Some(moving) = &self.moving
             && moving.delta != Vec2::ZERO
         {
             let mut scene = scene.clone();
@@ -191,21 +281,42 @@ impl Editor {
                 let delta = pointer - area.center();
                 self.pan = delta - (delta - self.pan) * self.zoom / old;
             }
-            ui.ctx().set_cursor_icon(if space || self.panning {
-                CursorIcon::Grab
-            } else if self.tool == Tool::Select {
-                CursorIcon::Default
-            } else if self.tool == Tool::Text {
-                CursorIcon::Text
-            } else {
-                CursorIcon::Crosshair
-            });
         }
         self.scale = fit * self.zoom;
         let bounds = (size * self.scale + area.size()) * 0.5 - Vec2::splat(20.);
         self.pan = self.pan.clamp(-bounds, bounds);
         let rect = Rect::from_center_size(area.center() + self.pan, size * self.scale);
         let map = emath::RectTransform::from_to(crop, rect);
+        if let Some(resize) = &self.resizing {
+            ui.ctx().set_cursor_icon(resize.corner.cursor());
+        } else if response.hovered() {
+            let hovered_handle = if self.tool == Tool::Select
+                && self.editing.is_none()
+                && self.moving.is_none()
+                && !self.panning
+            {
+                self.doc
+                    .scene
+                    .bounds(self.selected.clone())
+                    .and_then(|bounds| hit_handle(map.transform_rect(bounds), pointer))
+            } else {
+                None
+            };
+            let cursor = if space || self.panning {
+                CursorIcon::Grab
+            } else if let Some(corner) = hovered_handle {
+                corner.cursor()
+            } else if self.moving.is_some() {
+                CursorIcon::Grabbing
+            } else if self.tool == Tool::Select {
+                CursorIcon::Default
+            } else if self.tool == Tool::Text {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Crosshair
+            };
+            ui.ctx().set_cursor_icon(cursor);
+        }
         // Press and release can both arrive in one frame on a fast drag.
         let button_position = |down| {
             ui.input(|i| {
@@ -252,7 +363,9 @@ impl Editor {
                     let at = map.inverse() * press;
                     // A click away from a label finishes it without creating
                     // another empty text field under the pointer.
-                    if !was_editing || self.mark_at(at, true).is_some() {
+                    if !self.start_resize(map, press)
+                        && (!was_editing || self.mark_at(at, true).is_some())
+                    {
                         self.start(ui.ctx(), at);
                     }
                 } else {
@@ -265,7 +378,7 @@ impl Editor {
                 if !ui.input(|i| i.pointer.any_down()) {
                     self.panning = false;
                 }
-            } else if self.draft.is_some() || self.moving.is_some() {
+            } else if self.draft.is_some() || self.moving.is_some() || self.resizing.is_some() {
                 if ui.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.primary_released()) {
                     self.drag(point, ui.input(|i| i.modifiers.shift));
                 }
@@ -299,15 +412,29 @@ impl Editor {
         }
         self.inline_field(ui, area, map);
         let delta = self.moving.as_ref().map_or(Vec2::ZERO, |m| m.delta);
-        let selected = self.doc.scene.marks[self.selected.clone()]
-            .iter()
-            .map(|m| m.bounds().translate(delta));
+        let selected = if let Some(resize) = &self.resizing {
+            let mut bounds: Option<Rect> = None;
+            for mark in &self.doc.scene.marks[self.selected.clone()] {
+                let mut mark = (**mark).clone();
+                mark.resize(resize.from, resize.to, resize.anchor());
+                let mark_bounds = mark.bounds();
+                bounds = Some(bounds.map_or(mark_bounds, |current| current.union(mark_bounds)));
+            }
+            bounds
+        } else if !self.selected.is_empty() {
+            self.doc
+                .scene
+                .bounds(self.selected.clone())
+                .map(|bounds| bounds.translate(delta))
+        } else {
+            None
+        };
         let draft = self
             .draft
             .as_ref()
             .filter(|m| matches!(m.tool, Tool::Crop | Tool::Blur | Tool::Pixelate))
             .map(Mark::bounds);
-        for r in selected.chain(draft) {
+        for r in selected.into_iter().chain(draft) {
             let r = map.transform_rect(r);
             p.rect_stroke(
                 r.expand(1.),
@@ -316,13 +443,8 @@ impl Editor {
                 StrokeKind::Outside,
             );
             p.rect_stroke(r, 1, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
-            for corner in [
-                r.left_top(),
-                r.right_top(),
-                r.left_bottom(),
-                r.right_bottom(),
-            ] {
-                p.circle_filled(corner, 3., Color32::WHITE);
+            for corner in Corner::ALL {
+                p.circle_filled(corner.pos(r), 3., Color32::WHITE);
             }
         }
     }
@@ -578,5 +700,149 @@ mod tests {
         editor.start(&ctx, pos2(140., 80.));
         editor.finish(&ctx, false);
         assert_eq!(editor.editing.as_ref().unwrap().index, Some(0));
+    }
+
+    #[test]
+    fn shift_resize_preserves_aspect_ratio_and_anchor() {
+        let from = Rect::from_min_max(pos2(0., 0.), pos2(100., 50.));
+        let to = resized_bounds(from, Corner::BottomRight, pos2(200., 80.), true, 1.);
+        assert_eq!(to.min, pos2(0., 0.));
+        assert!((to.width() / to.height() - 2.0).abs() < 1e-4);
+        let shrunk = resized_bounds(from, Corner::TopLeft, pos2(10., 10.), false, 1.);
+        assert_eq!(shrunk.max, pos2(100., 50.));
+        assert_eq!(shrunk.min, pos2(10., 10.));
+    }
+
+    #[test]
+    fn corner_handles_resize_selection_with_one_undo() {
+        let ctx = Context::default();
+        let mut editor = Editor::new(RgbaImage::new(300, 200), Settings::default());
+        let mut rect = Mark::new(Tool::Rectangle, pos2(40., 50.), Color32::RED, 4., false);
+        rect.extend(pos2(140., 120.), false);
+        editor.doc.add([rect]);
+        editor.choose(Tool::Select);
+        editor.selected = 0..1;
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(348., 248.));
+        let frame = |editor: &mut Editor, events| {
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| editor.canvas(ui, area, false));
+        };
+        let screen = |p: Pos2| area.center() + (p - pos2(150., 100.));
+        let press = screen(pos2(140., 120.));
+        let dest = screen(pos2(200., 160.));
+        frame(&mut editor, vec![]);
+        frame(
+            &mut editor,
+            vec![
+                Event::PointerMoved(press),
+                Event::PointerButton {
+                    pos: press,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(editor.resizing.is_some());
+        assert!(editor.moving.is_none());
+        frame(&mut editor, vec![Event::PointerMoved(dest)]);
+        frame(
+            &mut editor,
+            vec![
+                Event::PointerMoved(dest),
+                Event::PointerButton {
+                    pos: dest,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(editor.resizing.is_none());
+        let mark = &editor.doc.scene.marks[0];
+        assert_eq!(mark.points, vec![pos2(40., 50.), pos2(200., 160.)]);
+        assert_eq!(mark.width, 4.);
+        assert_eq!(editor.selected, 0..1);
+        editor.history(false);
+        assert_eq!(
+            editor.doc.scene.marks[0].points,
+            vec![pos2(40., 50.), pos2(140., 120.)]
+        );
+    }
+
+    #[test]
+    fn ctrl_size_shortcuts_resize_active_draft_while_drawing() {
+        let ctx = Context::default();
+        let mut editor = Editor::new(RgbaImage::new(300, 200), Settings::default());
+        editor.choose(Tool::Arrow);
+        editor.start(&ctx, pos2(20., 20.));
+        editor.drag(pos2(100., 20.), false);
+        assert!(editor.draft.is_some());
+        let initial = editor.draft.as_ref().unwrap().width;
+        let key = |key, repeat| RawInput {
+            events: vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat,
+                modifiers: Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(key(Key::Equals, false), |ui| editor.shortcuts(ui.ctx()));
+        assert!((editor.draft.as_ref().unwrap().width - initial * 1.1).abs() < 1e-4);
+        assert!((editor.stroke - initial * 1.1).abs() < 1e-4);
+        let _ = ctx.run_ui(key(Key::Plus, true), |ui| editor.shortcuts(ui.ctx()));
+        assert!((editor.draft.as_ref().unwrap().width - initial * 1.21).abs() < 1e-4);
+        let _ = ctx.run_ui(key(Key::Minus, false), |ui| editor.shortcuts(ui.ctx()));
+        assert!((editor.draft.as_ref().unwrap().width - initial * 1.1).abs() < 1e-4);
+        editor.finish(&ctx, false);
+        assert!((editor.doc.scene.marks[0].width - initial * 1.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ctrl_plus_and_minus_scale_selected_annotations() {
+        let ctx = Context::default();
+        let mut editor = Editor::new(RgbaImage::new(300, 200), Settings::default());
+        let mut rect = Mark::new(Tool::Rectangle, pos2(40., 50.), Color32::RED, 4., false);
+        rect.extend(pos2(140., 120.), false);
+        editor.doc.add([rect]);
+        editor.choose(Tool::Select);
+        editor.selected = 0..1;
+        let key = |key, repeat| RawInput {
+            events: vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat,
+                modifiers: Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let initial = editor.doc.scene.bounds(0..1).unwrap();
+        let _ = ctx.run_ui(key(Key::Equals, false), |ui| editor.shortcuts(ui.ctx()));
+        let after_plus = editor.doc.scene.bounds(0..1).unwrap();
+        assert!((after_plus.width() - initial.width() * 1.1).abs() < 1e-3);
+        assert!((after_plus.height() - initial.height() * 1.1).abs() < 1e-3);
+        assert!((after_plus.center() - initial.center()).length() < 1e-4);
+        assert!((editor.doc.scene.marks[0].width - 4.4).abs() < 1e-4);
+        let _ = ctx.run_ui(key(Key::Plus, true), |ui| editor.shortcuts(ui.ctx()));
+        let after_repeat = editor.doc.scene.bounds(0..1).unwrap();
+        assert!((after_repeat.width() - initial.width() * 1.21).abs() < 1e-3);
+        editor.history(false);
+        editor.history(false);
+        let restored = editor.doc.scene.bounds(0..1).unwrap();
+        assert!((restored.width() - initial.width()).abs() < 1e-4);
+        assert_eq!(editor.doc.scene.marks[0].width, 4.);
+
+        editor.choose(Tool::Arrow);
+        let stroke = editor.stroke;
+        let _ = ctx.run_ui(key(Key::Minus, false), |ui| editor.shortcuts(ui.ctx()));
+        assert!((editor.stroke - stroke / 1.1).abs() < 1e-4);
+        let _ = ctx.run_ui(key(Key::Plus, false), |ui| editor.shortcuts(ui.ctx()));
+        assert!((editor.stroke - stroke).abs() < 1e-4);
     }
 }

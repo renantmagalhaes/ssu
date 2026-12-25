@@ -84,7 +84,9 @@ ssu --fullscreen --save     # Save directly and print the saved path
 | Ctrl+S | Open Save As, or save directly if enabled |
 | Ctrl+Shift+S | Always open Save As |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
-| V | Select or drag an annotation |
+| V | Select, move or resize an annotation by dragging its selection box corners |
+| Shift while resizing | Keep the selection’s aspect ratio |
+| Ctrl++ / Ctrl+- | Increase or decrease selected annotations, the current tool size when nothing is selected, or the active draft/text size while drawing or typing |
 | Right-click an annotation | Switch to Select and select the topmost annotation under the pointer |
 | Ctrl+A in Select mode | Select all annotations. Drag any selected item to move them together. |
 | Delete / Ctrl+D | Remove / duplicate selection |
@@ -101,7 +103,7 @@ ssu --fullscreen --save     # Save directly and print the saved path
 | Scroll / Ctrl+0 | Zoom / fit |
 | Esc | Cancel the current operation, clear selection or discard and exit |
 
-In Select mode, Ctrl+D duplicates the selected annotations together. Delete removes them together. One undo reverses each group action. Click empty space or press Esc to clear the selection.
+In Select mode, drag any corner of the selection box to resize the selected annotations. Hold Shift while dragging to keep the aspect ratio. Ctrl++ and Ctrl+- scale selected annotations in place; with nothing selected they adjust the current tool size. The same keys resize the active annotation while you are still drawing it with the mouse held, and resize text while editing. Ctrl+D duplicates the selected annotations together. Delete removes them together. One undo reverses each group action. Click empty space or press Esc to clear the selection.
 
 While editing, drag the purple handle to move the text box. Use the palette and size slider to change the label. Click away or press Enter to finish. Esc cancels the current edit. Ctrl+C copies selected characters when text is highlighted. With no text selected, it copies the whole screenshot and closes SSU. You can also double-click text with the Select tool to edit it.
 

@@ -83,6 +83,26 @@ impl Editor {
         for event in ctx.input(|i| i.events.clone()) {
             match event {
                 Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command && matches!(key, Key::Plus | Key::Equals) => {
+                    if self.adjust_tool_size(true) {
+                        ctx.request_repaint();
+                    }
+                }
+                Event::Key {
+                    key: Key::Minus,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command => {
+                    if self.adjust_tool_size(false) {
+                        ctx.request_repaint();
+                    }
+                }
+                Event::Key {
                     key: Key::Escape,
                     pressed: true,
                     ..
@@ -206,6 +226,27 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_size_keys_resize_text_while_editing() {
+        let ctx = Context::default();
+        let mut editor = Editor::new(RgbaImage::new(400, 200), Settings::default());
+        let mark = Mark::new(Tool::Text, pos2(30., 25.), Color32::RED, 20., false);
+        editor.begin_text(&ctx, mark, None);
+        let input = RawInput {
+            events: vec![Event::Key {
+                key: Key::Equals,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| editor.text_keys(ui.ctx(), false));
+        assert!((editor.text_size - 22.0).abs() < 1e-4);
+        assert!(editor.editing.is_some());
+    }
 
     #[test]
     fn edit_and_cancel_keep_original_position_and_history() {

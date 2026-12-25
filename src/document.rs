@@ -141,6 +141,69 @@ impl Mark {
         }
     }
 
+    /// Scale all geometry and style sizes about a fixed point.
+    pub fn scale(&mut self, pivot: Pos2, factor: f32) {
+        for p in &mut self.points {
+            *p = pivot + (*p - pivot) * factor;
+        }
+        self.width = (self.width * factor).clamp(1.0, 800.0);
+    }
+
+    /// Smallest uniform scale that still keeps this annotation visible.
+    pub fn min_scale(&self) -> f32 {
+        let bounds = self.bounds();
+        let mut floor = 1.0 / self.width.max(0.001);
+        if bounds.width() > 0.0 {
+            floor = floor.max(2.0 / bounds.width());
+        }
+        if bounds.height() > 0.0 {
+            floor = floor.max(2.0 / bounds.height());
+        }
+        floor
+    }
+
+    /// Map this annotation from one selection box into another.
+    pub fn resize(&mut self, from: Rect, to: Rect, anchor: Pos2) {
+        let sx = if from.width() > 0.001 {
+            to.width() / from.width()
+        } else {
+            1.0
+        };
+        let sy = if from.height() > 0.001 {
+            to.height() / from.height()
+        } else {
+            1.0
+        };
+        if from.width() > 0.001 {
+            for p in &mut self.points {
+                p.x = to.min.x + (p.x - from.min.x) * sx;
+            }
+        } else {
+            for p in &mut self.points {
+                p.x = anchor.x;
+            }
+        }
+        if from.height() > 0.001 {
+            for p in &mut self.points {
+                p.y = to.min.y + (p.y - from.min.y) * sy;
+            }
+        } else {
+            for p in &mut self.points {
+                p.y = anchor.y;
+            }
+        }
+        if self.tool == Tool::Text {
+            let scale = if from.height() > 0.001 {
+                sy
+            } else if from.width() > 0.001 {
+                sx
+            } else {
+                1.0
+            };
+            self.width = (self.width * scale).clamp(1.0, 512.0);
+        }
+    }
+
     pub fn hit(&self, p: Pos2, tolerance: f32) -> bool {
         let r = self.bounds();
         let delta = tolerance + self.width / 2.0;
@@ -233,6 +296,24 @@ impl Scene {
             Arc::make_mut(mark).translate(delta);
         }
     }
+
+    pub fn bounds(&self, indices: std::ops::Range<usize>) -> Option<Rect> {
+        let mut marks = self.marks.get(indices)?.iter();
+        let first = marks.next()?.bounds();
+        Some(marks.fold(first, |bounds, mark| bounds.union(mark.bounds())))
+    }
+
+    pub fn resize(&mut self, indices: std::ops::Range<usize>, from: Rect, to: Rect, anchor: Pos2) {
+        for mark in &mut self.marks[indices] {
+            Arc::make_mut(mark).resize(from, to, anchor);
+        }
+    }
+
+    pub fn scale(&mut self, indices: std::ops::Range<usize>, pivot: Pos2, factor: f32) {
+        for mark in &mut self.marks[indices] {
+            Arc::make_mut(mark).scale(pivot, factor);
+        }
+    }
 }
 
 pub struct Document {
@@ -304,5 +385,38 @@ mod tests {
         d.undo();
         d.add([m]);
         assert!(!d.can_redo());
+    }
+
+    #[test]
+    fn resize_maps_geometry_and_scales_text_font() {
+        let mut label = Mark::new(Tool::Text, pos2(20., 30.), Color32::WHITE, 20., false);
+        label.text = "Hello".into();
+        let from = label.bounds();
+        let to = Rect::from_min_size(from.min, Vec2::new(from.width(), from.height() * 2.0));
+        label.resize(from, to, from.min);
+        assert_eq!(label.points[0], pos2(20., 30.));
+        assert!((label.width - 40.0).abs() < 1e-4);
+        assert!((label.bounds().height() - to.height()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn flat_line_resize_does_not_jump_off_its_anchor() {
+        let mut line = Mark::new(Tool::Line, pos2(10., 50.), Color32::RED, 3., false);
+        line.extend(pos2(110., 50.), false);
+        let from = line.bounds();
+        let to = Rect::from_min_max(from.min, pos2(210., 90.));
+        line.resize(from, to, from.min);
+        assert_eq!(line.points, [pos2(10., 50.), pos2(210., 50.)]);
+        assert_eq!(line.width, 3.);
+    }
+
+    #[test]
+    fn uniform_scale_resizes_points_and_style() {
+        let mut mark = Mark::new(Tool::Rectangle, pos2(10., 20.), Color32::RED, 4., false);
+        mark.extend(pos2(110., 120.), false);
+        let pivot = mark.bounds().center();
+        mark.scale(pivot, 0.5);
+        assert_eq!(mark.points, [pos2(35., 45.), pos2(85., 95.)]);
+        assert_eq!(mark.width, 2.);
     }
 }
