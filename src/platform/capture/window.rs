@@ -1,3 +1,4 @@
+use super::Capture;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
@@ -9,8 +10,13 @@ use std::{
     process::Command,
 };
 
+pub(super) struct Support {
+    pub isolated: bool,
+    pub region: bool,
+}
+
 pub(super) enum Direct {
-    Captured(Vec<u8>),
+    Captured(Capture),
     Unavailable,
     NoWindow,
 }
@@ -100,6 +106,17 @@ impl Mmsg {
         })
     }
 
+    fn clients(&self) -> Option<ClientsPayload> {
+        serde_json::from_value(self.query("all-clients")?).ok()
+    }
+
+    fn monitors(&self) -> Vec<Monitor> {
+        self.query("all-monitors")
+            .and_then(|value| serde_json::from_value::<MonitorsPayload>(value).ok())
+            .unwrap_or_default()
+            .monitors
+    }
+
     fn query(&self, what: &str) -> Option<Value> {
         let mut command = Command::new("mmsg");
         command.args(["get", what]);
@@ -134,38 +151,50 @@ fn discover_signature() -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
-pub(super) fn capture() -> Result<Direct> {
+pub(super) fn capture(support: Support) -> Result<Direct> {
     let Some(mmsg) = Mmsg::discover() else {
         return Ok(Direct::Unavailable);
     };
-    let Some(value) = mmsg.query("all-clients") else {
-        return Ok(Direct::Unavailable);
-    };
-    let Ok(clients) = serde_json::from_value::<ClientsPayload>(value) else {
+    let Some(clients) = mmsg.clients() else {
         return Ok(Direct::Unavailable);
     };
     let cursor = mmsg
         .query("cursorpos")
         .and_then(|value| serde_json::from_value::<Position>(value).ok());
-    let monitors = mmsg
-        .query("all-monitors")
-        .and_then(|value| serde_json::from_value::<MonitorsPayload>(value).ok())
-        .unwrap_or_default();
+    let monitors = mmsg.monitors();
     let focused = mmsg
         .query("focusing-client")
         .and_then(|value| serde_json::from_value::<Client>(value).ok());
     let Some(client) = choose_client(
         cursor.as_ref(),
         &clients.clients,
-        &monitors.monitors,
+        &monitors,
         focused.as_ref(),
     ) else {
         return Ok(Direct::NoWindow);
     };
-    let Some(args) = window_args(client) else {
+    if support.isolated
+        && let Some(args) = window_args(client)
+    {
+        match grim(&args) {
+            Ok(data) => return Ok(Direct::Captured(Capture::new(data))),
+            Err(error) => {
+                // A failed request can mean the window closed. Never reuse
+                // stale bounds for a screen capture.
+                if !support.region || !still_visible(&mmsg, client) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    let Some(bounds) = geometry(client).filter(|_| support.region) else {
         return Ok(Direct::Unavailable);
     };
-    Ok(Direct::Captured(grim(&args)?))
+    let data = grim(&["-g", &bounds, "-l", "1", "-"])?;
+    Ok(Direct::Captured(Capture {
+        data,
+        window_region: true,
+    }))
 }
 
 fn active_tags(monitors: &[Monitor]) -> HashMap<String, HashSet<i64>> {
@@ -257,8 +286,38 @@ fn choose_client<'a>(
     best
 }
 
-// A screen rectangle can include other windows. Never retry a failed
-// window capture with -g, even when the compositor reports valid bounds.
+fn still_visible(mmsg: &Mmsg, client: &Client) -> bool {
+    let Some(clients) = mmsg.clients() else {
+        return false;
+    };
+    let active = active_tags(&mmsg.monitors());
+    clients.clients.iter().any(|current| {
+        current.foreign_toplevel_id == client.foreign_toplevel_id
+            && current.id == client.id
+            && is_client_visible(current, &active)
+            && geometry(current) == geometry(client)
+    })
+}
+
+fn geometry(client: &Client) -> Option<String> {
+    let [x, y, w, h] = [client.x?, client.y?, client.width?, client.height?].map(f64::round);
+    let coord = f64::from(i32::MIN)..=f64::from(i32::MAX);
+    let size = 1.0..=f64::from(i32::MAX);
+    if !coord.contains(&x)
+        || !coord.contains(&y)
+        || !size.contains(&w)
+        || !size.contains(&h)
+        || !coord.contains(&(x + w))
+        || !coord.contains(&(y + h))
+    {
+        return None;
+    }
+    Some(format!(
+        "{},{} {}x{}",
+        x as i32, y as i32, w as i32, h as i32
+    ))
+}
+
 fn window_args(client: &Client) -> Option<[&str; 5]> {
     let id = client.foreign_toplevel_id.as_deref()?.trim();
     (!id.is_empty()).then_some(["-T", id, "-l", "1", "-"])
@@ -445,7 +504,19 @@ mod tests {
     }
 
     #[test]
-    fn window_capture_requires_a_toplevel_id_even_with_valid_geometry() {
+    fn window_bounds_support_negative_outputs_and_reject_invalid_geometry() {
+        let mut window = client(1, -320.3, 10.6, 300.1, 199.8);
+        assert_eq!(geometry(&window).as_deref(), Some("-320,11 300x200"));
+        for width in [0.1, -3., f64::NAN, f64::INFINITY, 1e12] {
+            window.width = Some(width);
+            assert_eq!(geometry(&window), None);
+        }
+        window.width = None;
+        assert_eq!(geometry(&window), None);
+    }
+
+    #[test]
+    fn isolated_capture_requires_a_toplevel_id_even_with_valid_geometry() {
         let mut window = client(1, 10., 20., 300., 200.);
         assert_eq!(window_args(&window), None);
         window.foreign_toplevel_id = Some("  ".into());

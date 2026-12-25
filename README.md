@@ -56,7 +56,9 @@ Your desktop launches SSU on demand. No SSU background service is required.
 
 SSU checks the capture protocols available in your session. Where supported, it uses `slurp` to select a region and `grim` to capture it. Otherwise it asks your desktop’s [XDG Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) for a screenshot.
 
-With `--window`, SSU captures the window under the pointer when the compositor provides window IDs through `mmsg` and supports isolated window capture. Other desktops need a version 3 Screenshot portal with an active-window or window-picker target. If a window cannot be isolated, SSU stops without saving or copying a screen rectangle. Use regular region capture when you want everything visible in an area, including overlapping windows.
+With `--window`, SSU uses `mmsg` to find the window under the pointer and asks `grim` to capture it in isolation. If isolation is unavailable, the editor can open a screenshot of the window’s visible area instead. **Check for overlapping windows** appears above the image when this happens. Anything covering the window, including notifications, may be visible in the screenshot.
+
+When you skip the editor with `--window --copy` or `--window --save`, SSU disables this fallback by default. Add `--allow-window-region` to allow visible-area capture without review. Desktops without direct window capture need a version 3 Screenshot portal with an active-window or window-picker target.
 
 The portal controls permission prompts and capture modes. You may need to choose the region or entire screen in its picker, even with `--fullscreen`. If it returns the whole screen, press **K** in the editor and drag to crop before exporting. Use the editor to review the capture before trying `--copy` or `--save`, which skip this step.
 
@@ -120,7 +122,7 @@ For other languages, install the desired Tesseract models locally and set `SSU_O
 
 ## Build and test
 
-Use Rust 1.95 or newer, Cargo, a C compiler, pkg-config, and the Wayland and xkbcommon development libraries. Install the portal backend recommended for your desktop. SSU uses `wl-copy` from wl-clipboard for copying and Tesseract 5 with English language data for local OCR. Direct window capture requires grim 1.5 or later, the compositor’s `mmsg` helper and the Wayland foreign toplevel capture protocols. Older grim versions can still capture regions and screens through wlr-screencopy.
+Use Rust 1.95 or newer, Cargo, a C compiler, pkg-config, and the Wayland and xkbcommon development libraries. Install the portal backend recommended for your desktop. SSU uses `wl-copy` from wl-clipboard for copying and Tesseract 5 with English language data for local OCR. Direct window capture uses the compositor’s `mmsg` helper. Isolating a window requires grim 1.5 or later and the Wayland foreign toplevel capture protocols. Older grim versions can capture visible window areas, regions and screens through wlr-screencopy.
 
 For example, on openSUSE Tumbleweed the following commands include the optional direct capture tools.
 

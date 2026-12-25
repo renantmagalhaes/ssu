@@ -21,6 +21,9 @@ struct Args {
     /// Capture the window under the pointer
     #[arg(long, group = "source")]
     window: bool,
+    /// Allow --window with --copy or --save to include overlapping windows if isolation fails
+    #[arg(long, requires = "window", conflicts_with_all = ["fullscreen", "edit", "stdin"])]
+    allow_window_region: bool,
     /// Edit an existing PNG, JPEG or WebP
     #[arg(long, group = "source")]
     edit: Option<PathBuf>,
@@ -38,6 +41,12 @@ struct Args {
     save: bool,
 }
 
+impl Args {
+    fn window_region_allowed(&self) -> bool {
+        self.allow_window_region || !(self.copy || self.save)
+    }
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let mode = if args.fullscreen {
@@ -47,8 +56,10 @@ fn main() -> Result<()> {
     } else {
         platform::CaptureMode::Region
     };
+    let allow_window_region = args.window_region_allowed();
     let settings = platform::Settings::load()?;
     std::thread::sleep(std::time::Duration::from_secs(args.delay));
+    let mut window_region = false;
     let mut image: RgbaImage = if let Some(path) = args.edit {
         image::open(&path).with_context(|| format!("Opening {}", path.display()))?
     } else {
@@ -56,8 +67,9 @@ fn main() -> Result<()> {
             let mut data = Vec::new();
             std::io::stdin().read_to_end(&mut data)?;
             data
-        } else if let Some(data) = platform::capture(mode)? {
-            data
+        } else if let Some(capture) = platform::capture(mode, allow_window_region)? {
+            window_region = capture.window_region;
+            capture.data
         } else {
             return Ok(());
         };
@@ -75,7 +87,26 @@ fn main() -> Result<()> {
     } else if args.save {
         println!("{}", settings.quick_save(&image)?.display());
     } else {
-        app::open(image, settings)?;
+        app::open(image, settings, window_region)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_region_requires_review_or_explicit_opt_in() {
+        assert!(Args::parse_from(["ssu", "--window"]).window_region_allowed());
+        for output in ["--copy", "--save"] {
+            assert!(!Args::parse_from(["ssu", "--window", output]).window_region_allowed());
+            assert!(
+                Args::parse_from(["ssu", "--window", output, "--allow-window-region"])
+                    .window_region_allowed()
+            );
+        }
+        assert!(Args::try_parse_from(["ssu", "--allow-window-region"]).is_err());
+        assert!(Args::try_parse_from(["ssu", "--fullscreen", "--allow-window-region"]).is_err());
+    }
 }

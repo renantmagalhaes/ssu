@@ -160,7 +160,21 @@ impl Editor {
             self.history(true);
         }
         let r = self.doc.scene.crop;
-        if bar.width() > 790. {
+        if self.window_region {
+            let at = pos2((x + 207. + right - 296.) / 2., y);
+            let warning = if bar.width() > 830. {
+                "Check for overlapping windows"
+            } else {
+                "Check for overlaps"
+            };
+            p.text(
+                at,
+                Align2::CENTER_CENTER,
+                warning,
+                FontId::proportional(14.),
+                Color32::from_rgb(255, 197, 96),
+            );
+        } else if bar.width() > 790. {
             p.text(
                 bar.center(),
                 Align2::CENTER_CENTER,

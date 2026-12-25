@@ -12,7 +12,7 @@ use eframe::egui::{self, *};
 use image::RgbaImage;
 use std::sync::{Arc, mpsc};
 
-pub fn open(image: RgbaImage, settings: Settings) -> anyhow::Result<()> {
+pub fn open(image: RgbaImage, settings: Settings, window_region: bool) -> anyhow::Result<()> {
     let viewport = ViewportBuilder::default()
         .with_app_id("ssu")
         .with_title("SSU  ·  Edit screenshot")
@@ -26,7 +26,10 @@ pub fn open(image: RgbaImage, settings: Settings) -> anyhow::Result<()> {
         },
         Box::new(move |cc| {
             controls::theme(&cc.egui_ctx);
-            Ok(Box::new(Editor::new(image, settings)))
+            Ok(Box::new(Editor {
+                window_region,
+                ..Editor::new(image, settings)
+            }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
@@ -111,6 +114,7 @@ impl Resize {
 
 struct Editor {
     source: RgbaImage,
+    window_region: bool,
     doc: Document,
     settings: Settings,
     tool: Tool,
@@ -141,6 +145,7 @@ impl Editor {
         Self {
             doc: Document::new(source.width(), source.height()),
             source,
+            window_region: false,
             settings,
             tool: Tool::Arrow,
             color: Color32::from_rgb(255, 73, 100),

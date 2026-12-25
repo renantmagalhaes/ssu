@@ -22,22 +22,42 @@ pub enum CaptureMode {
     Window,
 }
 
-pub fn capture(mode: CaptureMode) -> Result<Option<Vec<u8>>> {
-    if mode == CaptureMode::Window {
-        return capture_window();
-    }
-    if supports_direct(mode) {
-        return direct(mode);
-    }
-    pollster::block_on(portal(mode)).context(
-        "Desktop capture failed. Check your XDG Screenshot portal and screenshot permissions",
-    )
+pub struct Capture {
+    pub data: Vec<u8>,
+    pub window_region: bool,
 }
 
-fn capture_window() -> Result<Option<Vec<u8>>> {
-    if supports_direct(CaptureMode::Window) {
-        match window::capture() {
-            Ok(window::Direct::Captured(data)) => return Ok(Some(data)),
+impl Capture {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
+            data,
+            window_region: false,
+        }
+    }
+}
+
+pub fn capture(mode: CaptureMode, allow_window_region: bool) -> Result<Option<Capture>> {
+    let protocols = direct_protocols(mode).unwrap_or_default();
+    if mode == CaptureMode::Window {
+        let modern = protocols.image_copy && modern_grim();
+        return capture_window(protocols.window_support(modern, allow_window_region));
+    }
+    let use_direct =
+        protocols.supports(mode, false) || (protocols.supports(mode, true) && modern_grim());
+    let result = if use_direct {
+        direct(mode)
+    } else {
+        pollster::block_on(portal(mode)).context(
+            "Desktop capture failed. Check your XDG Screenshot portal and screenshot permissions",
+        )
+    };
+    Ok(result?.map(Capture::new))
+}
+
+fn capture_window(support: window::Support) -> Result<Option<Capture>> {
+    if support.isolated || support.region {
+        match window::capture(support) {
+            Ok(window::Direct::Captured(capture)) => return Ok(Some(capture)),
             Ok(window::Direct::NoWindow) => {
                 let message = "No window found under the pointer.";
                 notify(message);
@@ -56,7 +76,7 @@ fn capture_window() -> Result<Option<Vec<u8>>> {
     if result.is_err() {
         notify("Window capture failed.");
     }
-    result
+    Ok(result?.map(Capture::new))
 }
 
 fn notify(message: &str) {
@@ -107,6 +127,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Protocols {
 }
 
 impl Protocols {
+    fn window_support(&self, modern_grim: bool, allow_region: bool) -> window::Support {
+        window::Support {
+            isolated: self.supports(CaptureMode::Window, modern_grim),
+            region: allow_region && self.supports(CaptureMode::Fullscreen, modern_grim),
+        }
+    }
+
     fn supports(&self, mode: CaptureMode, modern_grim: bool) -> bool {
         if mode == CaptureMode::Window {
             return modern_grim && self.image_copy && self.toplevel_list && self.toplevel_source;
@@ -128,7 +155,7 @@ fn modern_grim() -> bool {
     })
 }
 
-fn supports_direct(mode: CaptureMode) -> bool {
+fn direct_protocols(mode: CaptureMode) -> Option<Protocols> {
     let path = env::var_os("PATH").unwrap_or_default();
     let installed = |name: &str| env::split_paths(&path).any(|dir| dir.join(name).is_file());
     if !installed("grim")
@@ -136,18 +163,14 @@ fn supports_direct(mode: CaptureMode) -> bool {
         || (mode == CaptureMode::Window && !installed("mmsg"))
         || env::var_os("WAYLAND_SOCKET").is_some()
     {
-        return false;
+        return None;
     }
-    let Ok(connection) = Connection::connect_to_env() else {
-        return false;
-    };
+    let connection = Connection::connect_to_env().ok()?;
     let mut queue = connection.new_event_queue();
     let _registry = connection.display().get_registry(&queue.handle(), ());
     let mut protocols = Protocols::default();
-    if queue.roundtrip(&mut protocols).is_err() || !protocols.supports(mode, true) {
-        return false;
-    }
-    protocols.supports(mode, false) || modern_grim()
+    queue.roundtrip(&mut protocols).ok()?;
+    Some(protocols)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -294,6 +317,29 @@ mod tests {
         assert!(!protocols.supports(Window, false));
         protocols.image_copy = false;
         assert!(!protocols.supports(Window, true));
+    }
+
+    #[test]
+    fn window_region_requires_both_permission_and_output_capture() {
+        let mut protocols = Protocols {
+            screencopy: true,
+            ..Default::default()
+        };
+        let legacy = protocols.window_support(false, true);
+        assert!(legacy.region && !legacy.isolated);
+        assert!(!protocols.window_support(true, false).region);
+
+        protocols.screencopy = false;
+        protocols.image_copy = true;
+        protocols.output_source = true;
+        assert!(!protocols.window_support(false, true).region);
+        assert!(protocols.window_support(true, true).region);
+        protocols.toplevel_list = true;
+        protocols.toplevel_source = true;
+        let strict = protocols.window_support(true, false);
+        assert!(strict.isolated && !strict.region);
+        protocols.output_source = false;
+        assert!(!protocols.window_support(true, true).region);
     }
 
     #[test]
