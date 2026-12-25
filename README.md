@@ -1,6 +1,6 @@
 # SSU — Screenshot Utility
 
-Capture a region on a Linux Wayland desktop, mark it up, then press **Ctrl+C** to copy or **Ctrl+S** to save. SSU closes after a successful export. The editor is built with Rust and egui.
+Capture a region or window on a Linux Wayland desktop, mark it up, then press **Ctrl+C** to copy or **Ctrl+S** to save. SSU closes after a successful export. The editor is built with Rust and egui.
 
 ## Screenshots
 
@@ -59,6 +59,8 @@ Your desktop launches SSU on demand. No SSU background service is required.
 
 SSU checks the capture protocols available in your session. Where supported, it uses `slurp` to select a region and `grim` to capture it. Otherwise it asks your desktop’s [XDG Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) for a screenshot.
 
+With `--window`, SSU captures the window under the pointer when compositor window information is available. On other desktops it asks the screenshot portal for the active window, or opens the portal’s window picker when that is the supported option. If the portal cannot capture windows, use region capture or your desktop’s own window-screenshot shortcut. SSU reports an error and a desktop notification when no window can be captured.
+
 The portal controls permission prompts and capture modes. You may need to choose the region or entire screen in its picker, even with `--fullscreen`. If it returns the whole screen, press **K** in the editor and drag to crop before exporting. Use the editor to review the capture before trying `--copy` or `--save`, which skip this step.
 
 If neither capture method is available, open a screenshot from your desktop’s own tool with `ssu --edit` or pipe an image to `ssu --stdin`.
@@ -67,6 +69,7 @@ If neither capture method is available, open a screenshot from your desktop’s 
 
 ```sh
 ssu                         # Select a region or open the desktop picker
+ssu --window                # Capture the window under the pointer or the active window
 ssu --fullscreen            # Request the entire screen
 ssu --delay 3               # Wait three seconds before capture
 ssu --edit image.png        # Open PNG, JPEG or WebP
@@ -118,7 +121,7 @@ For other languages, install the desired Tesseract models locally and set `SSU_O
 
 ## Build and test
 
-Use Rust 1.95 or newer, Cargo, a C compiler, pkg-config, and the Wayland and xkbcommon development libraries. Install the portal backend recommended for your desktop. SSU uses `wl-copy` from wl-clipboard for copying and Tesseract 5 with English language data for local OCR.
+Use Rust 1.95 or newer, Cargo, a C compiler, pkg-config, and the Wayland and xkbcommon development libraries. Install the portal backend recommended for your desktop. SSU uses `wl-copy` from wl-clipboard for copying and Tesseract 5 with English language data for local OCR. Pointer-based window capture uses an `mmsg` helper when your compositor provides one; otherwise `--window` falls back to the screenshot portal.
 
 For example, on openSUSE Tumbleweed the following commands include the optional direct capture tools.
 
@@ -145,6 +148,7 @@ This local build depends on a compatible system glibc, graphics stack, Wayland c
 ## Code layout
 
 - `src/platform/capture.rs` selects direct Wayland capture or the desktop portal.
+- `src/platform/capture/window.rs` finds and captures the window under the pointer.
 - `src/platform.rs` handles the clipboard, settings and file dialogs.
 - `src/document.rs` stores annotations, crop and history in image coordinates.
 - `src/render.rs` rasterizes edits for both preview and PNG export.

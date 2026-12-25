@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=SSU
-Comment=Select a screen region and annotate a screenshot
+Comment=Capture a region or window and annotate a screenshot
 Exec=ssu
 Icon=ssu
 Terminal=false

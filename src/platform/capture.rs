@@ -1,18 +1,72 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{
     ResponseError,
     screenshot::{AvailableTargets, ScreenshotOptions, ScreenshotProxy},
 };
-use std::{env, ffi::OsString, fs, os::unix::ffi::OsStringExt, path::PathBuf, process::Command};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    os::unix::ffi::OsStringExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
 use wayland_client::{Connection, Dispatch, QueueHandle, protocol::wl_registry};
 
-pub fn capture(fullscreen: bool) -> Result<Option<Vec<u8>>> {
-    if supports_direct(fullscreen) {
-        return direct(fullscreen);
+mod window;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    Region,
+    Fullscreen,
+    Window,
+}
+
+pub fn capture(mode: CaptureMode) -> Result<Option<Vec<u8>>> {
+    if mode == CaptureMode::Window {
+        return capture_window();
     }
-    pollster::block_on(portal(fullscreen)).context(
+    if supports_direct(mode) {
+        return direct(mode);
+    }
+    pollster::block_on(portal(mode)).context(
         "Desktop capture failed. Check your XDG Screenshot portal and screenshot permissions",
     )
+}
+
+fn capture_window() -> Result<Option<Vec<u8>>> {
+    if supports_direct(CaptureMode::Window) {
+        match window::capture() {
+            Ok(window::Direct::Captured(data)) => return Ok(Some(data)),
+            Ok(window::Direct::NoWindow) => {
+                let message = "No window found under the pointer.";
+                notify(message);
+                bail!(message);
+            }
+            Ok(window::Direct::Unavailable) => {}
+            Err(error) => {
+                notify("Failed to capture window screenshot.");
+                return Err(error);
+            }
+        }
+    }
+    let result = pollster::block_on(portal(CaptureMode::Window)).context(
+        "Window capture failed. Check your desktop's screenshot portal and screenshot permissions",
+    );
+    if result.is_err() {
+        notify("Window capture failed.");
+    }
+    result
+}
+
+fn notify(message: &str) {
+    // Never delay exit while a desktop notification service starts or times out.
+    let _ = Command::new("notify-send")
+        .args(["--app-name=Screenshot", "Window Screenshot", message])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 // Check the protocols the compositor actually exposes. Desktop names are
@@ -47,17 +101,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Protocols {
 }
 
 impl Protocols {
-    fn supports(&self, fullscreen: bool) -> bool {
-        (self.screencopy || (self.image_copy && self.output_source))
-            && (fullscreen || self.layer_shell)
+    fn can_capture(&self) -> bool {
+        self.screencopy || (self.image_copy && self.output_source)
+    }
+
+    fn supports(&self, mode: CaptureMode) -> bool {
+        self.can_capture() && (mode != CaptureMode::Region || self.layer_shell)
     }
 }
 
-fn supports_direct(fullscreen: bool) -> bool {
+fn supports_direct(mode: CaptureMode) -> bool {
     let path = env::var_os("PATH").unwrap_or_default();
     let installed = |name: &str| env::split_paths(&path).any(|dir| dir.join(name).is_file());
     if !installed("grim")
-        || (!fullscreen && !installed("slurp"))
+        || (mode == CaptureMode::Region && !installed("slurp"))
+        || (mode == CaptureMode::Window && !installed("mmsg"))
         || env::var_os("WAYLAND_SOCKET").is_some()
     {
         return false;
@@ -68,21 +126,67 @@ fn supports_direct(fullscreen: bool) -> bool {
     let mut queue = connection.new_event_queue();
     let _registry = connection.display().get_registry(&queue.handle(), ());
     let mut protocols = Protocols::default();
-    queue.roundtrip(&mut protocols).is_ok() && protocols.supports(fullscreen)
+    queue.roundtrip(&mut protocols).is_ok() && protocols.supports(mode)
 }
 
-async fn portal(fullscreen: bool) -> Result<Option<Vec<u8>>> {
-    let proxy = ScreenshotProxy::new().await?;
-    let target = if fullscreen {
-        AvailableTargets::SCREEN
+#[derive(Debug, PartialEq, Eq)]
+enum PortalWindowTarget {
+    Active,
+    Picker,
+}
+
+fn window_target(targets: AvailableTargets) -> Option<PortalWindowTarget> {
+    if targets.contains(AvailableTargets::ACTIVE_WINDOW) {
+        Some(PortalWindowTarget::Active)
+    } else if targets.contains(AvailableTargets::WINDOW) {
+        Some(PortalWindowTarget::Picker)
     } else {
-        AvailableTargets::AREA
-    };
-    // Keep consent interactive even for fullscreen. Older portals without
-    // target selection let the user choose the whole screen in their picker.
-    let mut options = ScreenshotOptions::default().set_interactive(true);
-    if proxy.version() >= 3 && proxy.available_targets().await?.contains(target) {
-        options = options.set_target(target);
+        None
+    }
+}
+
+async fn portal(mode: CaptureMode) -> Result<Option<Vec<u8>>> {
+    let proxy = ScreenshotProxy::new().await?;
+    let mut options = ScreenshotOptions::default();
+    match mode {
+        CaptureMode::Region | CaptureMode::Fullscreen => {
+            let target = if mode == CaptureMode::Fullscreen {
+                AvailableTargets::SCREEN
+            } else {
+                AvailableTargets::AREA
+            };
+            // Keep consent interactive even for fullscreen. Older portals without
+            // target selection let the user choose the whole screen in their picker.
+            options = options.set_interactive(true);
+            if proxy.version() >= 3 && proxy.available_targets().await?.contains(target) {
+                options = options.set_target(target);
+            }
+        }
+        CaptureMode::Window => {
+            ensure!(
+                proxy.version() >= 3,
+                "The desktop screenshot portal is too old to capture a window. Use region capture instead"
+            );
+            let targets = proxy
+                .available_targets()
+                .await
+                .context("Querying desktop screenshot targets")?;
+            match window_target(targets) {
+                Some(PortalWindowTarget::Active) => {
+                    options = options
+                        .set_interactive(false)
+                        .set_target(AvailableTargets::ACTIVE_WINDOW);
+                }
+                Some(PortalWindowTarget::Picker) => {
+                    options = options
+                        .set_interactive(true)
+                        .set_target(AvailableTargets::WINDOW);
+                }
+                None => bail!(
+                    "The desktop screenshot portal does not support capturing a window. Use region capture instead"
+                ),
+            }
+        }
     }
     let screenshot = match proxy
         .screenshot(None, options)
@@ -113,9 +217,10 @@ fn local_file(uri: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(bytes)))
 }
 
-fn direct(fullscreen: bool) -> Result<Option<Vec<u8>>> {
+fn direct(mode: CaptureMode) -> Result<Option<Vec<u8>>> {
+    debug_assert_ne!(mode, CaptureMode::Window);
     let mut grim = Command::new("grim");
-    if !fullscreen {
+    if mode == CaptureMode::Region {
         let selection = Command::new("slurp").output().context("Starting slurp")?;
         if !selection.status.success() {
             if selection.stderr.is_empty()
@@ -123,7 +228,7 @@ fn direct(fullscreen: bool) -> Result<Option<Vec<u8>>> {
             {
                 return Ok(None);
             }
-            anyhow::bail!("slurp: {}", String::from_utf8_lossy(&selection.stderr));
+            bail!("slurp: {}", String::from_utf8_lossy(&selection.stderr));
         }
         grim.arg("-g")
             .arg(std::str::from_utf8(&selection.stdout)?.trim());
@@ -147,18 +252,39 @@ mod tests {
     #[test]
     fn direct_capture_needs_a_complete_protocol_and_a_region_picker() {
         let mut protocols = Protocols::default();
-        assert!(!protocols.supports(true));
+        assert!(!protocols.supports(CaptureMode::Region));
+        assert!(!protocols.supports(CaptureMode::Fullscreen));
+        assert!(!protocols.supports(CaptureMode::Window));
         protocols.image_copy = true;
-        assert!(!protocols.supports(true));
+        assert!(!protocols.supports(CaptureMode::Fullscreen));
         protocols.output_source = true;
-        assert!(protocols.supports(true));
-        assert!(!protocols.supports(false));
+        assert!(protocols.supports(CaptureMode::Fullscreen));
+        assert!(protocols.supports(CaptureMode::Window));
+        assert!(!protocols.supports(CaptureMode::Region));
         protocols.layer_shell = true;
-        assert!(protocols.supports(false));
+        assert!(protocols.supports(CaptureMode::Region));
         protocols.image_copy = false;
-        assert!(!protocols.supports(false));
+        assert!(!protocols.supports(CaptureMode::Region));
+        assert!(!protocols.supports(CaptureMode::Window));
         protocols.screencopy = true;
-        assert!(protocols.supports(false));
+        assert!(protocols.supports(CaptureMode::Region));
+        assert!(protocols.supports(CaptureMode::Window));
+    }
+
+    #[test]
+    fn portal_window_target_prefers_active_window_then_picker() {
+        assert_eq!(
+            window_target(AvailableTargets::ACTIVE_WINDOW | AvailableTargets::WINDOW),
+            Some(PortalWindowTarget::Active)
+        );
+        assert_eq!(
+            window_target(AvailableTargets::WINDOW | AvailableTargets::SCREEN),
+            Some(PortalWindowTarget::Picker)
+        );
+        assert_eq!(
+            window_target(AvailableTargets::AREA | AvailableTargets::SCREEN),
+            None
+        );
     }
 
     #[test]

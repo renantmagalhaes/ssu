@@ -10,7 +10,10 @@ use image::RgbaImage;
 use std::{io::Read, path::PathBuf};
 
 #[derive(Parser)]
-#[command(version, about = "Select a screen region and annotate it in SSU")]
+#[command(
+    version,
+    about = "Capture a region, window or screen and annotate it in SSU"
+)]
 struct Args {
     /// Capture all outputs without a selection
     #[arg(long, group = "source")]
