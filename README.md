@@ -137,13 +137,17 @@ cargo clippy --release --all-targets -- -D warnings
 
 Ordinary `cargo test` skips the live OCR test. The editor loads libtesseract 5 on demand, so the Tesseract command is unnecessary. The native Save As dialog uses the XDG desktop portal. Use a backend that supports FileChooser for saving and Screenshot for portal capture. A working graphics driver is required for the editor.
 
-## Local AppImage
+## Portable AppImage
 
-Run `packaging/build-appimage.sh` on x86-64 openSUSE Tumbleweed with the build dependencies above, curl, RPM tools and mksquashfs. It builds `target/release/SSU-x86_64.AppImage`. Build artifacts are ignored by Git. Use the packaging script for release builds. It remaps local Rust source paths and checks the editor binary for the build user’s home directory before packaging.
+Run `packaging/build-appimage.sh` on any x86-64 Linux host with Docker and BuildKit. It builds the release image inside the Debian 12 container defined by `packaging/Dockerfile` and writes `target/release/SSU-x86_64.AppImage`. Build artifacts are ignored by Git.
 
-The script downloads the upstream AppImage type 2 runtime on first use and verifies a pinned SHA-256 digest. If the upstream rolling asset changes, verify the new digest independently before updating the script. The image includes the editor, grim, slurp, wl-copy, cat, Tesseract, its English model and the helper libraries resolved on the build machine.
+Debian 12 provides a glibc 2.36 baseline, so the same AppImage runs on Debian 12 and Debian 13, openSUSE Tumbleweed and other newer Wayland desktops. Release builds must not use the host toolchain: building on openSUSE Tumbleweed’s newer glibc produces binaries that require newer glibc symbols and fail on older distributions.
 
-This local build depends on a compatible system glibc, graphics stack, Wayland compositor and desktop portal. Normal AppImage mounting uses FUSE. Try `./target/release/SSU-x86_64.AppImage --appimage-extract-and-run` when FUSE is unavailable. For public distribution, build against an older supported Linux baseline, validate on target distributions and review third-party licenses and source distribution obligations. The included RPM inventory and available license files are a starting point.
+`packaging/package-appimage.sh` runs inside the container. It compiles with Rust 1.95, remaps local source paths, checks the editor binary for the build user’s home directory, and bundles the editor, grim, slurp, wl-copy, cat, Tesseract 5, its English model and the non-glibc helper libraries from Debian 12. Bundled helpers and libraries use private `$ORIGIN` runpaths, and SSU loads the bundled OCR library explicitly instead of setting a global `LD_LIBRARY_PATH`, so host tools and the graphics stack keep using host libraries. It also records the Debian package inventory and available copyright notices under `usr/share/packages.txt` and `usr/share/licenses/`.
+
+The AppImage does not bundle glibc or graphics drivers. The host must provide glibc 2.36 or newer, a Wayland compositor, a working graphics stack and a desktop portal backend. For systems older than glibc 2.36, rebuild against an older baseline that also provides Tesseract 5.
+
+The packaging script downloads the upstream AppImage type 2 runtime on first use and verifies a pinned SHA-256 digest. If the upstream rolling asset changes, verify the new digest independently before updating the script. Normal AppImage mounting uses FUSE; try `./target/release/SSU-x86_64.AppImage --appimage-extract-and-run` when FUSE is unavailable. For public distribution, validate on target distributions and review third-party licenses and source distribution obligations. The included package inventory and license files are a starting point.
 
 ## Code layout
 

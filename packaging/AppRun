@@ -2,7 +2,10 @@
 set -eu
 root=${APPDIR:-$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)}
 export PATH="$root/usr/bin:$PATH"
-export LD_LIBRARY_PATH="$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Never set LD_LIBRARY_PATH globally: host tools and the graphics stack must
+# keep using host libraries. Bundled helpers use their $ORIGIN RUNPATH and
+# SSU loads the bundled OCR library explicitly from this directory.
+export SSU_LIBRARY_DIR="$root/usr/lib"
 # Only an explicit language override opts into local Tesseract models.
 case ${SSU_OCR_LANGUAGES:-eng} in
     eng) export TESSDATA_PREFIX="$root/usr/share/tessdata" ;;

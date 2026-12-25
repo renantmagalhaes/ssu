@@ -4,7 +4,21 @@ use anyhow::{Result, ensure};
 use eframe::egui::{Rect, pos2, vec2};
 use image::RgbImage;
 use libloading::Library;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::{
+    ffi::{CStr, CString, c_char, c_int, c_void},
+    path::PathBuf,
+};
+
+fn load_library() -> Result<Library, libloading::Error> {
+    if let Some(path) = std::env::var_os("SSU_LIBRARY_DIR")
+        .map(|dir| PathBuf::from(dir).join("libtesseract.so.5"))
+        .filter(|path| path.is_file())
+        && let Ok(library) = unsafe { Library::new(&path) }
+    {
+        return Ok(library);
+    }
+    unsafe { Library::new("libtesseract.so.5") }
+}
 
 pub fn detect(image: &RgbImage) -> Result<Vec<Rect>> {
     let languages = std::env::var("SSU_OCR_LANGUAGES").unwrap_or_default();
@@ -29,10 +43,12 @@ pub(crate) fn detect_with(image: &RgbImage, lang: &CStr) -> Result<Vec<Rect>> {
     // with Tesseract's own destructors before unloading the library.
     let text = unsafe {
         // OpenMP worker threads can outlive a call. Keep their code loaded.
+        // Prefer the AppImage's bundled library and resolve its dependencies
+        // privately through its $ORIGIN RUNPATH.
         static LIB: std::sync::OnceLock<Result<Library, libloading::Error>> =
             std::sync::OnceLock::new();
         let lib = LIB
-            .get_or_init(|| Library::new("libtesseract.so.5"))
+            .get_or_init(load_library)
             .as_ref()
             .map_err(|e| anyhow::anyhow!("Cannot load OCR engine: {e}"))?;
         let create = lib.get::<unsafe extern "C" fn() -> Api>(b"TessBaseAPICreate")?;
