@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SSU
+Comment=Select a screen region and annotate a screenshot
+Exec=ssu
+Icon=ssu
+Terminal=false
+Categories=Graphics;Utility;

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+root=${APPDIR:-$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)}
+export PATH="$root/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Only an explicit language override opts into local Tesseract models.
+case ${SSU_OCR_LANGUAGES:-eng} in
+    eng) export TESSDATA_PREFIX="$root/usr/share/tessdata" ;;
+esac
+exec "$root/usr/bin/ssu" "$@"
