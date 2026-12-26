@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use directories::{BaseDirs, UserDirs};
 use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,6 @@ use std::{
     fs,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -27,6 +26,9 @@ impl Default for Settings {
 }
 
 fn config() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("SSU_CONFIG_DIR") {
+        return Ok(PathBuf::from(dir).join("settings.toml"));
+    }
     Ok(BaseDirs::new()
         .context("No user config directory")?
         .config_dir()
@@ -121,11 +123,43 @@ pub fn save_as(image: &RgbaImage, settings: &Settings) -> Result<bool> {
     Ok(true)
 }
 
-mod capture;
-pub use capture::CaptureMode;
-pub use capture::capture;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    Region,
+    Fullscreen,
+    Window,
+}
 
+pub struct Capture {
+    pub image: RgbaImage,
+    pub window_region: bool,
+}
+
+#[cfg(unix)]
+mod capture;
+#[cfg(unix)]
+pub fn capture(mode: CaptureMode, allow_window_region: bool) -> Result<Option<Capture>> {
+    capture::capture(mode, allow_window_region)?
+        .map(|raw| {
+            Ok(Capture {
+                image: image::load_from_memory(&raw.data)
+                    .context("Reading screenshot")?
+                    .into_rgba8(),
+                window_region: raw.window_region,
+            })
+        })
+        .transpose()
+}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{capture, copy, listen};
+
+#[cfg(unix)]
 pub fn copy(image: &RgbaImage) -> Result<()> {
+    use anyhow::ensure;
+    use std::process::{Command, Stdio};
     let mut bytes = Vec::new();
     png(image, &mut bytes)?;
     // wl-copy forks to keep serving the PNG after the editor exits.

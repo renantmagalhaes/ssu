@@ -1,6 +1,6 @@
 # SSU — Screenshot Utility
 
-Capture a region or window on a Linux Wayland desktop, mark it up, then press **Ctrl+C** to copy or **Ctrl+S** to save. SSU closes after a successful export. The editor is built with Rust and egui.
+Capture a region, window or desktop on Windows or Linux Wayland, mark it up, then press **Ctrl+C** to copy or **Ctrl+S** to save. SSU closes after a successful export. The editor is built with Rust and egui.
 
 ## Screenshots
 
@@ -35,6 +35,28 @@ Click any screenshot to see it at full size.
 
 ## Get started
 
+### Windows 10 and 11 (x64)
+
+Download [SSU-Setup-x64.exe](https://github.com/renantmagalhaes/ssu/releases/latest/download/SSU-Setup-x64.exe) and its [SHA-256 checksum](https://github.com/renantmagalhaes/ssu/releases/latest/download/SSU-Setup-x64.exe.sha256), or [build the installer from source](#windows-build). The installer is unsigned. To check the download, run `Get-FileHash .\SSU-Setup-x64.exe -Algorithm SHA256` in PowerShell and compare the hash with the checksum file.
+
+Run the installer to install SSU for your account in `%LOCALAPPDATA%\Programs\SSU`. Setup starts the notification area app and adds a Startup shortcut for future sign-ins.
+
+1. Press **Print Screen** and drag over the frozen desktop. Press **Esc** or right-click to cancel.
+2. Annotate the selection, then press **Ctrl+C** to copy or **Ctrl+S** to save. The tray app stays ready for the next screenshot.
+3. Right-click the SSU icon for full screen, a delayed window capture or **Quit SSU**. For a window capture, move the pointer over the window within three seconds.
+
+SSU handles plain Print Screen while the tray app runs. It leaves modified shortcuts such as **Alt+Print Screen** and **Win+Print Screen** alone. Quitting releases the key immediately. Use **SSU - Enable Print Screen** in Start to resume. If another screenshot utility intercepts the same key, disable its competing shortcut.
+
+To remove SSU, close any open editors and uninstall **SSU - Screenshot Utility** from **Settings → Apps**. The uninstaller stops the listener and removes its shortcuts. SSU leaves the Windows Print Screen preference untouched, so the existing behavior resumes. Your screenshots and `%APPDATA%\ssu\settings.toml` are retained.
+
+For a one-off capture, run `ssu.exe` directly. Only `ssu.exe --listen` starts the tray app. For command-line use in PowerShell, pipe output to `Out-String` to wait for this GUI executable, for example `.\ssu.exe --fullscreen --save | Out-String`.
+
+Window capture requests the window's own pixels first. Some applications can return a blank or partial image. If isolation fails, SSU can show the visible area for review. Direct window exports require `--allow-window-region` to permit this fallback.
+
+**Auto blur** is optional on Windows. Install 64-bit Tesseract 5 with English data in `%ProgramFiles%\Tesseract-OCR`, or set `SSU_LIBRARY_DIR` to the absolute folder containing `libtesseract-5.dll` and its dependencies. The default model folder is `tessdata` inside that directory. Restart the tray app after changing environment variables.
+
+### Linux Wayland
+
 Download `SSU-x86_64.AppImage` and its checksum from the [latest release](https://github.com/renantmagalhaes/ssu/releases/latest). From the folder containing both files, verify the download and install it on your PATH.
 
 ```sh
@@ -44,7 +66,7 @@ sha256sum --check SSU-x86_64.AppImage.sha256 && \
 
 You can also [build the AppImage](#portable-appimage) or [compile SSU from source](#build-and-test).
 
-### Assign a shortcut
+#### Assign a shortcut
 
 1. Open your desktop’s keyboard shortcut settings or your compositor’s key binding configuration.
 2. Add a custom shortcut that launches `ssu`. If the launcher cannot find it, use the full path printed by `command -v ssu`.
@@ -52,7 +74,7 @@ You can also [build the AppImage](#portable-appimage) or [compile SSU from sourc
 
 Your desktop launches SSU on demand. No SSU background service is required.
 
-### Wayland capture
+#### Wayland capture
 
 SSU checks the capture protocols available in your session. Where supported, it uses `slurp` to select a region and `grim` to capture it. Otherwise it asks your desktop’s [XDG Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) for a screenshot.
 
@@ -108,7 +130,7 @@ While editing, drag the purple handle to move the text box. Use the palette and 
 
 Numbered circles and pointers use the same sequence. Dragging shows the pointer before release. For a very short drag, the circle shifts back just enough to keep the tip visible. Use Select to move the number and its tip together.
 
-Use the gear to choose a folder and enable direct saving. Direct saves use timestamped filenames in the configured folder, initially Screenshots inside your Pictures directory if available. The native dialog starts with a suggested PNG filename. Cancelling leaves the editor open. Settings live in `$XDG_CONFIG_HOME/ssu/settings.toml`, normally `~/.config/ssu/settings.toml`.
+Use the gear to choose a folder and enable direct saving. Direct saves use timestamped filenames in the configured folder, initially Screenshots inside your Pictures directory if available. The native dialog starts with a suggested PNG filename. Cancelling leaves the editor open. Linux settings live in `$XDG_CONFIG_HOME/ssu/settings.toml`, normally `~/.config/ssu/settings.toml`. On either platform, set `SSU_CONFIG_DIR` to use a different folder for `settings.toml`.
 
 ## Privacy
 
@@ -121,6 +143,22 @@ Finish dragging before you copy or save. SSU exports a flattened PNG without the
 For other languages, install the desired Tesseract models locally and set `SSU_OCR_LANGUAGES` to their codes joined by `+`. The AppImage uses the system model directory for a custom language list. Set `TESSDATA_PREFIX` to a directory containing all requested `.traineddata` files if they are installed elsewhere. SSU does not download models or choose languages from the desktop locale.
 
 ## Build and test
+
+### Windows build
+
+Use Rust 1.95 or newer on Windows x64. For the GNU toolchain, add MinGW-w64 GCC and `windres` to PATH. For MSVC, use a Visual Studio x64 developer shell with the C++ build tools and Windows SDK. To build the installer, add NSIS 3's `makensis.exe` to PATH.
+
+```powershell
+cargo test --locked --release
+cargo clippy --locked --release --all-targets -- -D warnings
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\packaging\build-windows.ps1
+```
+
+The script writes `ssu.exe`, `SSU-Setup-x64.exe` and its SHA-256 checksum to `target\release`. These local builds are unsigned. With Tesseract and English data installed, use `cargo test --locked --release -- --include-ignored` for the live OCR test.
+
+To check installation in a clean Windows test account, run `packaging\test-windows.ps1` after packaging. It temporarily installs SSU, checks the listener, startup entry and single-instance behavior, then uninstalls it and checks cleanup. It skips existing installations. Add `-TestPrintScreen` to simulate one keypress and cancel the picker. If the listener fails, the normal screenshot tool may run or replace the clipboard.
+
+### Linux build
 
 Use Rust 1.95 or newer, Cargo, a C compiler, pkg-config, and the Wayland and xkbcommon development libraries. Install the portal backend recommended for your desktop. SSU uses `wl-copy` from wl-clipboard for copying and Tesseract 5 with English language data for local OCR. Direct window capture uses the compositor’s `mmsg` helper. Isolating a window requires grim 1.5 or later and the Wayland foreign toplevel capture protocols. Older grim versions can capture visible window areas, regions and screens through wlr-screencopy.
 
@@ -154,10 +192,10 @@ The packaging script downloads the upstream AppImage type 2 runtime on first use
 
 - `src/platform/capture.rs` selects direct Wayland capture or the desktop portal.
 - `src/platform/capture/window.rs` finds and captures the window under the pointer.
+- `src/platform/windows.rs` and `src/platform/windows/` implement Windows capture, selection, clipboard and the Print Screen listener.
+- `packaging/windows.nsi` installs and removes the Windows app and its shortcuts.
 - `src/platform.rs` handles the clipboard, settings and file dialogs.
 - `src/document.rs` stores annotations, crop and history in image coordinates.
 - `src/render.rs` rasterizes edits for both preview and PNG export.
 - `src/app/` contains the canvas interactions, toolbar and dialogs.
 - `src/ocr.rs` isolates the Tesseract C interface.
-
-The first version targets Linux. A future Windows port will need Windows capture, clipboard and OCR loading code.

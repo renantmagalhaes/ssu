@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod document;
 mod ocr;
@@ -15,6 +17,10 @@ use std::{io::Read, path::PathBuf};
     about = "Capture a region, window or screen and annotate it in SSU"
 )]
 struct Args {
+    /// Run in the notification area and handle Print Screen
+    #[cfg(windows)]
+    #[arg(long, exclusive = true)]
+    listen: bool,
     /// Capture all outputs without a selection
     #[arg(long, group = "source")]
     fullscreen: bool,
@@ -49,6 +55,28 @@ impl Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(windows)]
+    {
+        let interactive = !(args.stdin || args.save || args.copy);
+        let result = run(args);
+        if interactive && let Err(error) = &result {
+            rfd::MessageDialog::new()
+                .set_title("SSU")
+                .set_level(rfd::MessageLevel::Error)
+                .set_description(format!("{error:#}"))
+                .show();
+        }
+        result
+    }
+    #[cfg(unix)]
+    run(args)
+}
+
+fn run(args: Args) -> Result<()> {
+    #[cfg(windows)]
+    if args.listen {
+        return platform::listen();
+    }
     let mode = if args.fullscreen {
         platform::CaptureMode::Fullscreen
     } else if args.window {
@@ -61,21 +89,21 @@ fn main() -> Result<()> {
     std::thread::sleep(std::time::Duration::from_secs(args.delay));
     let mut window_region = false;
     let mut image: RgbaImage = if let Some(path) = args.edit {
-        image::open(&path).with_context(|| format!("Opening {}", path.display()))?
+        image::open(&path)
+            .with_context(|| format!("Opening {}", path.display()))?
+            .into_rgba8()
+    } else if args.stdin {
+        let mut data = Vec::new();
+        std::io::stdin().read_to_end(&mut data)?;
+        image::load_from_memory(&data)
+            .context("Reading screenshot")?
+            .into_rgba8()
+    } else if let Some(capture) = platform::capture(mode, allow_window_region)? {
+        window_region = capture.window_region;
+        capture.image
     } else {
-        let data = if args.stdin {
-            let mut data = Vec::new();
-            std::io::stdin().read_to_end(&mut data)?;
-            data
-        } else if let Some(capture) = platform::capture(mode, allow_window_region)? {
-            window_region = capture.window_region;
-            capture.data
-        } else {
-            return Ok(());
-        };
-        image::load_from_memory(&data).context("Reading screenshot")?
-    }
-    .into_rgba8();
+        return Ok(());
+    };
     // Discard invisible RGB data before OCR, filters or export can expose it.
     for pixel in image.pixels_mut() {
         if pixel[3] == 0 {

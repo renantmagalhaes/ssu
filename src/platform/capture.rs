@@ -15,12 +15,7 @@ use wayland_client::{Connection, Dispatch, QueueHandle, protocol::wl_registry};
 
 mod window;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaptureMode {
-    Region,
-    Fullscreen,
-    Window,
-}
+use super::CaptureMode;
 
 pub struct Capture {
     pub data: Vec<u8>,

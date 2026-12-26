@@ -109,7 +109,7 @@ fn draw_shape(image: &mut RgbaImage, mark: &Mark, origin: Pos2) {
     let size = IntSize::from_wh(image.width(), image.height()).unwrap();
     // tiny-skia operates on premultiplied RGBA.
     let mut bytes = std::mem::take(image).into_raw();
-    for p in bytes.chunks_exact_mut(4) {
+    for p in bytes.as_chunks_mut::<4>().0 {
         let alpha = p[3] as u16;
         if alpha != 255 {
             for c in &mut p[..3] {

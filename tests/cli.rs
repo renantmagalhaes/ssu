@@ -13,6 +13,7 @@ fn stdin_to_png_in_configured_directory() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ssu"))
         .current_dir(root)
         .env("XDG_CONFIG_HOME", root)
+        .env("SSU_CONFIG_DIR", root.join("ssu"))
         .args(["--stdin", "--save"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

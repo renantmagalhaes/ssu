@@ -7,25 +7,37 @@ rust-version = "1.95"
 
 [dependencies]
 anyhow = "1"
-ashpd = { version = "0.14", default-features = false, features = ["async-io", "screenshot"] }
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wayland", "x11", "wgpu"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu"] }
 egui-phosphor = "0.15"
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }
 ab_glyph = "0.2"
 epaint_default_fonts = "0.38"
 libloading = "0.9"
-percent-encoding = "2"
-pollster = "1"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tiny-skia = "0.12"
 toml = "1"
 tempfile = { version = "3", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screenshot"] }
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+percent-encoding = "2"
+pollster = "1"
+serde_json = "1"
 wayland-client = "0.31"
+
+[target.'cfg(windows)'.dependencies]
+arboard = "3.7"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Storage_Xps", "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security",
+    "Win32_UI_HiDpi", "Win32_UI_Shell",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 strip = true

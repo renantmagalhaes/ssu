@@ -2591,6 +2591,7 @@ version = "0.2.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
+ "arboard",
  "ashpd",
  "chrono",
  "clap",
@@ -2609,6 +2610,7 @@ dependencies = [
  "tiny-skia",
  "toml",
  "wayland-client",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

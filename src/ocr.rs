@@ -9,6 +9,7 @@ use std::{
     path::PathBuf,
 };
 
+#[cfg(unix)]
 fn load_library() -> Result<Library, libloading::Error> {
     if let Some(path) = std::env::var_os("SSU_LIBRARY_DIR")
         .map(|dir| PathBuf::from(dir).join("libtesseract.so.5"))
@@ -18,6 +19,37 @@ fn load_library() -> Result<Library, libloading::Error> {
         return Ok(library);
     }
     unsafe { Library::new("libtesseract.so.5") }
+}
+
+#[cfg(windows)]
+fn tesseract_dir() -> PathBuf {
+    std::env::var_os("SSU_LIBRARY_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into()),
+            )
+            .join("Tesseract-OCR")
+        })
+}
+
+#[cfg(windows)]
+fn load_library() -> Result<Library, libloading::Error> {
+    use libloading::os::windows as win;
+    let dir = tesseract_dir();
+    let path = ["libtesseract-5.dll", "tesseract55.dll", "tesseract54.dll"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| dir.join("libtesseract-5.dll"));
+    // Load dependencies from the installation and System32, never the working directory.
+    unsafe {
+        win::Library::load_with_flags(
+            path,
+            win::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | win::LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+        .map(Into::into)
+    }
 }
 
 pub fn detect(image: &RgbImage) -> Result<Vec<Rect>> {
@@ -38,6 +70,16 @@ pub(crate) fn detect_with(image: &RgbImage, lang: &CStr) -> Result<Vec<Rect>> {
         w > 0 && h > 0 && w <= i32::MAX as u32 / 3 && h <= i32::MAX as u32,
         "Invalid OCR dimensions"
     );
+    #[cfg(windows)]
+    let data_dir = Some(CString::new(
+        std::env::var_os("TESSDATA_PREFIX")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| tesseract_dir().join("tessdata"))
+            .to_string_lossy()
+            .as_bytes(),
+    )?);
+    #[cfg(unix)]
+    let data_dir: Option<CString> = None;
     // SAFETY: resolve the v5 C API before allocating. The library and packed
     // RGB buffer live through recognition. Both C allocations are released
     // with Tesseract's own destructors before unloading the library.
@@ -65,7 +107,14 @@ pub(crate) fn detect_with(image: &RgbImage, lang: &CStr) -> Result<Vec<Rect>> {
         let free = lib.get::<unsafe extern "C" fn(*mut c_char)>(b"TessDeleteText")?;
         let api = create();
         ensure!(!api.is_null(), "Cannot allocate OCR engine");
-        if init(api, std::ptr::null(), lang.as_ptr()) != 0 {
+        if init(
+            api,
+            data_dir
+                .as_ref()
+                .map_or(std::ptr::null(), |dir| dir.as_ptr()),
+            lang.as_ptr(),
+        ) != 0
+        {
             delete(api);
             anyhow::bail!("Cannot load OCR language data");
         }
